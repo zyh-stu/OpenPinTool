@@ -1,0 +1,23 @@
+# Rust 构建产物（8G+，绝不入库）
+/pin-tool/target/
+# 根目录下的打包产物（zip/tar.gz），不入库
+/target/
+
+# 本机环境信息（虚拟机地址、SSH key、安装路径），不入库
+AGENTS.local.md
+
+# 编辑器 / 系统杂项
+.DS_Store
+*.swp
+
+# 原子写留下的临时文件
+**/*.tmp
+
+# 第三方项目参考克隆（只读分析，不入库）
+/refs/
+
+# OpenCode/Qoder 本地工作副本（按机器生成，不入库）
+/.qoder/
+
+# WorkBuddy 本地记忆（按机器/会话生成，不入库）
+/.workbuddy/

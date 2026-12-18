@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pin Tool
+Name[zh_CN]=Pin Tool 截图贴图
+Comment=Snip, annotate, and pin screenshots
+Comment[zh_CN]=登录后自动启动，提供截图与贴图热键
+Exec=pin-tool daemon
+Icon=accessories-screenshot
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=2

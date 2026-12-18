@@ -1,0 +1,101 @@
+# Linux（独立 Ubuntu）回归清单
+
+> 本清单只在项目约定的**独立 Ubuntu 环境**执行。禁止用本机 WSL 或任何本地
+> Linux 容器/虚拟机代替；Windows 宿主上的 `cargo check` 不会编译
+> `cfg(target_os = "linux")` 模块，不能作为 Linux 验证证据。
+
+## 1. 自动检查
+
+```bash
+cd pin-tool
+bash packaging/verify-linux.sh
+```
+
+至少要求：
+
+- `cargo test --locked` 全绿；
+- `cargo check --all-targets --locked` 通过；
+- 记录实际通过数（例如 `540 passed`）与警告数量，写入 `CHANGELOG.md` 的验证范围。
+
+## 2. 手动回归
+
+每项都记录「通过 / 失败 / 未执行」；失败时附日志与复现步骤。
+
+### 2.1 GNOME Wayland（`hotkey_backend=auto`，走自建自定义快捷键）
+
+- [ ] F1 打开覆盖层；再次 F1 能唤回；Esc 正常退出。
+- [ ] F3 贴图；滚动截图入口按平台限制保持不可用。
+- [ ] 首选项里把截图热键改成非法值（如 `Ctrl+无效键`）并保存：
+      `$XDG_RUNTIME_DIR/pin-tool/hotkeys.json` 的 `error` 非空、`actual` 仍是旧键；
+      改回合法值后错误清空、`actual` 更新。
+- [ ] 把 `hotkey_backend` 在 `auto` / `portal` 之间切换：旧后端卸载后新后端能绑定，
+      不出现两个键同时触发；退出 daemon 不应长时间卡住：portal `Close` 上限 2s、
+      整体最多等待约 2.5s；首次授权等待上限 180s，超时后按 5s→60s 退避重试。
+- [ ] 把截图与贴图配成同一个键并保存：首选项/`hotkeys.json` 按动作报冲突，不写出两条
+      同 accelerator 的系统快捷键条目；只改其中一个动作到未占用键仍能正常重绑。
+- [ ] （可选，验证超时）人为让 `gsettings` 不可用（例如临时改 PATH 指向一个会 sleep 的脚本），
+      观察 daemon 最多停顿约 2 秒并写超时错误，之后 30 秒内快速失败而不是反复卡住。
+
+### 2.2 Wayland 原生 / portal 抓屏
+
+- [ ] 首次 F1 弹出授权对话框，允许后能抓到全屏。
+- [ ] `PIN_TOOL_SCREENCAST_FALLBACK=1` 时走 ScreenCast + PipeWire，能抓到首帧；
+      授权拒绝或 portal 不响应时，截图进程在 180 秒上限内报错退出，daemon `busy` 能释放。
+- [ ] 抓屏开始前记录触发时刻，portal 正常时应回到 `DESIGN.md` §4.1/§4.5.1 记录的延迟范围。
+
+### 2.3 X11 / XWayland（贴图 + 洞 + 菜单）
+
+- [ ] 带透明洞的贴图切到「透明 + 鼠标穿透」：洞内点击落到下层；**洞右侧/下方紧邻的
+      图片区域不得穿透**（0.4.3 修正了把洞的绝对右/下边界当宽高用的错误，旧版会误穿透）。
+- [ ] 上述透明 + 穿透状态下再从右键菜单切回「棋盘蒙版」：洞内立即恢复不透明棋盘格
+      （不得仍透出桌面），同时洞内不再穿透；可用 1000×700 大洞图叠在高对比背景窗口上验证。
+- [ ] 右键只命中图片像素：图片内容上弹菜单，`PIN_PAD` 阴影留白和透明洞上不弹。
+- [ ] 单击贴图不出现系统拖拽框；按住拖动需先移动约 4pt 才开始移动；双击仍关闭。
+- [ ] `PIN_TOOL_MENU_AUTOPEN=1` 启动贴图：菜单窗口出现在贴图之上，
+      transient/raise 没有修改无关窗口（可用 `xwininfo -root -tree` 对照前后）。
+      `xprop -id <菜单窗口> _NET_WM_PID WM_TRANSIENT_FOR _NET_WM_STATE` 应看到本进程 pid、
+      transient 指向贴图；`debug.log` 出现 `pin/x11: 菜单窗口 ... 设为 transient ... 并置顶`
+      （缺少该行说明 `_NET_WM_PID` 或尺寸没匹配上，菜单不再被强制置顶）。
+- [ ] 多张贴图同时存在时，菜单只作用于当前贴图窗口。
+- [ ] 截图覆盖层里按 F3 贴图：新建贴图首帧不抢置顶；退出截图后约 0.5s 内恢复置顶。
+
+### 2.4 历史回放
+
+- [ ] 历史较多（接近 2000 条）时按 F1，记录 `debug.log` 的 `timing: history load=`；
+      与上一次 CHANGELOG 记录的验证值对比（没有记录时只留本次数值），不应显著回退。
+- [ ] 构造一条指向缺失/损坏底图的记录，按 `,` / `.` 切换：只提示读取失败，
+      下一次按键仍从原位置继续（不能跳到错误记录）。
+- [ ] 把 `index.json`（历史索引）改成非法 JSON：只读回放仍能用可解析的记录，
+      但新截图写回 / `history prune` 必须报错中止，不能把损坏索引静默覆盖掉。
+- [ ] 若索引里存在 `tall:true` 记录（通常从 Windows 侧带来，Ubuntu 自己不产生）：
+      按 `,` / `.` 应进入长图视口（日志 `history: replay tall ...`），可滚动浏览、标注、F3 贴图，
+      且信息条不出现「重选 / 滚动截图」；`--last` 仍跳过长图。
+- [ ] `pin-tool history prune --max-mb 200` 正常；`--max-mb 0` 后 `last_area()` 不再返回已删记录
+      （可用 `pin-tool snip --last` 观察）。底图删除失败时应打印剩余占用并以非零码退出。
+
+### 2.5 配置、令牌与运行时文件
+
+- [ ] 首选项里改任意设置并保存后，截图**不再重新弹 portal 授权**（普通保存不得覆盖
+      `screencast_restore_token`）；`~/.config/pin-tool/config.json` 权限为 `0600`。
+- [ ] 截图结束后 `$XDG_RUNTIME_DIR/pin-tool/snip-active` 被删除；`snip-active.lock`
+      允许常驻。截图进行中贴图应降到覆盖层之下，退出后约 0.5s 恢复置顶。
+- [ ] 两次快速 F1 起两个截图进程、只结束其中一个：贴图不应残留降层/隐藏状态。
+
+### 2.6 调试日志
+
+- [ ] `--debug` 连续写入超过 8MB：`~/.cache/pin-tool/debug.log` 轮转为 `debug.log.1`，
+      唯一归档最多保留 3 份；daemon 与截图/贴图子进程同时 `--debug` 时不丢行、不互相覆盖。
+
+### 2.7 剪贴板与 OCR
+
+- [ ] 只复制一段文字按 F3：贴文字；复制图片按 F3：贴图；剪贴板读取失败时给出错误提示，
+      不再把非「没有图片」的错误误判成文字回退。
+- [ ] OCR 结果窗启动失败时截图仍进历史，可按 `.` 回放；`pin-tool ocr 用户文件.png`
+      结束后源文件必须仍然存在（只有内部 `--ephemeral` 调用会删临时图）。
+
+## 3. 记录与收尾
+
+- 在 `CHANGELOG.md` 的 `[未发布]` 修复项末尾写清：
+  「Linux（Ubuntu 版本 / Wayland / XWayland）自动检查 X passed；手动项 A/B 通过，C 未执行」。
+- Windows 相关行为仍需至少 `cargo test`；涉及窗口/输入/抓屏的改动按 AGENTS 做 Windows 实机回归。
+- 未执行的项不要写「通过」；只能写「未验证」并保留待办。

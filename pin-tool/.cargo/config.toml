@@ -1,0 +1,13 @@
+[source.crates-io]
+replace-with = "rsproxy"
+
+[source.rsproxy]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[net]
+retry = 3
+
+# Windows 版静态链接 MSVC CRT：发布 zip 不要求目标机器预装 VC++ 运行库，
+# 便于在干净的 Windows 10 上直接运行。Linux 构建不受影响。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

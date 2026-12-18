@@ -1,0 +1,158 @@
+# UOS 20 兼容包：在 Debian 10 容器（glibc 2.28）里构建、测试、打绿色包，
+# 并校验最高 GLIBC 符号与动态库依赖。背景与基线见 docs/uos20-build.md。
+#
+# 为什么只在 main 和手动触发：容器内全量 release 构建较慢，PR 上没必要每次跑；
+# 需要 PR 校验时把 pull_request 事件也加进来即可。
+name: build-uos20
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'pin-tool/**'
+      - '.github/workflows/build-uos20.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  # rustup/cargo 装在容器 $HOME 下，actions/cache 按这两个路径缓存。
+  CARGO_HOME: /github/home/.cargo
+  RUSTUP_HOME: /github/home/.rustup
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Debian 10 容器里没有桌面会话，只做构建/单测/打包；DDE 下的截图、贴图、
+    # 托盘、热键等交互回归必须在 UOS 20 实机/云桌面完成（详见文档）。
+    timeout-minutes: 120
+    container: debian:10-slim
+    defaults:
+      run:
+        working-directory: pin-tool
+    steps:
+      # checkout 依赖容器里的 git；构建依赖见 docs/uos20-build.md 的 X11 路径。
+      - name: 修复 Debian 10 已归档的软件源并安装构建依赖
+        working-directory: .
+        run: |
+          set -eux
+          # Debian 10 (buster) 已 EOL，官方源移到了 archive.debian.org，
+          # 且归档源带 Valid-Until，必须关闭校验才能 apt-get update。
+          sed -i -e 's|deb.debian.org/debian|archive.debian.org/debian|g' \
+                 -e 's|security.debian.org/debian-security|archive.debian.org/debian-security|g' \
+                 /etc/apt/sources.list
+          sed -i '/buster-updates/d' /etc/apt/sources.list
+          echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git curl ca-certificates build-essential pkg-config \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libdbus-1-dev \
+            libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev
+
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust（rustup，minimal profile）
+        working-directory: .
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: 缓存 cargo 注册表与 target
+        uses: actions/cache@v4
+        with:
+          path: |
+            /github/home/.cargo/registry
+            /github/home/.cargo/git
+            pin-tool/target
+          key: uos20-${{ hashFiles('pin-tool/Cargo.lock') }}
+          restore-keys: uos20-
+
+      # runner 在境外，国内镜像 rsproxy.cn 可能慢或不可达；README 说明
+      # 换回官方源只需删掉 [source.crates-io]/[source.rsproxy] 两段。
+      - name: 切换到官方 crates.io（仅 CI 工作副本）
+        run: |
+          awk '/^\[source\.(crates-io|rsproxy)\]/{skip=1;next} /^\[/{skip=0} !skip' \
+            .cargo/config.toml > .cargo/config.toml.ci
+          mv .cargo/config.toml.ci .cargo/config.toml
+          cat .cargo/config.toml
+
+      # --no-default-features 关闭 Wayland ScreenCast/PipeWire 回退：
+      # 不依赖 libpipewire-0.3-dev，产物也不再链接 libpipewire-0.3.so.0。
+      - name: Release 构建
+        run: cargo build --release --locked --no-default-features
+
+      # 用 release profile 跑测试：依赖产物与上面的构建共用，比另跑 debug 快。
+      - name: 单元测试
+        run: cargo test --release --locked --no-default-features
+
+      - name: 校验 ABI 基线（GLIBC ≤ 2.28、无 libpipewire）
+        run: |
+          set -euo pipefail
+          max=$(readelf --version-info target/release/pin-tool \
+            | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)
+          echo "最高 GLIBC 符号: $max"
+          if [ "$(printf 'GLIBC_2.28\n%s\n' "$max" | sort -V | tail -n 1)" != 'GLIBC_2.28' ]; then
+            echo "错误：$max 超过 UOS 20 的 glibc 2.28" >&2
+            exit 1
+          fi
+          if readelf -d target/release/pin-tool | grep -q 'libpipewire'; then
+            echo '错误：X11-only 产物仍依赖 libpipewire' >&2
+            exit 1
+          fi
+          readelf -d target/release/pin-tool | grep NEEDED
+
+      - name: 冒烟测试（无显示环境）
+        run: |
+          ./target/release/pin-tool --version
+          ./target/release/pin-tool --help > /dev/null
+
+      - name: 打绿色包
+        run: BIN=target/release/pin-tool packaging/package-linux.sh
+
+      - name: 上传 UOS 兼容包
+        uses: actions/upload-artifact@v4
+        with:
+          name: pin-tool-uos20-x86_64
+          path: pin-tool/dist/*.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    # 只有推 v* 标签才发布；main/手动触发的构建结果留在 Actions artifacts。
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pin-tool-uos20-x86_64
+          path: dist
+
+      - name: 发布到 GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          # 两个打包 workflow 可能同时为同一个 tag 建 release：
+          # 已存在就复用，创建冲突则忽略，随后上传自己的产物。
+          gh release view "$tag" >/dev/null 2>&1 \
+            || gh release create "$tag" --title "$tag" --generate-notes \
+            || true
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            if gh release upload "$tag" dist/*.tar.gz --clobber; then ok=1; break; fi
+            sleep 5
+          done
+          [ "$ok" = 1 ]

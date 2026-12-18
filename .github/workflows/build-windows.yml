@@ -1,0 +1,129 @@
+# Windows 发布包：原生 MSVC 环境编译、跑单测、打 zip 并校验包内 SHA256。
+#
+# 为什么必须用 GitHub 的 windows runner：Linux 上的 Docker 跑不了 Windows 容器，
+# 交叉编译（mingw / cargo-xwin）只能得到无法运行、无法验证的 exe。CI 仍只做
+# 构建与单测；F1/F3 热键、抓屏、贴图窗口等行为回归必须在 Windows 实机完成。
+name: build-windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'pin-tool/**'
+      - '.github/workflows/build-windows.yml'
+  pull_request:
+    paths:
+      - 'pin-tool/**'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # CI 不需要增量编译，rust-cache 缓存的是依赖产物。
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: pin-tool
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pin-tool -> target
+
+      # runner 在境外，仓库配置里的国内镜像 rsproxy.cn 可能慢或不可达。
+      # README 明确说明换回官方源只需删掉 [source.crates-io]/[source.rsproxy]
+      # 两段，其余配置（net.retry、Windows 静态 CRT）保留。
+      - name: 切换到官方 crates.io（仅 CI 工作副本）
+        shell: pwsh
+        run: |
+          $path = '.cargo/config.toml'
+          $kept = foreach ($line in Get-Content $path) {
+            if ($line -match '^\[source\.(crates-io|rsproxy)\]') { $skip = $true; continue }
+            if ($line -match '^\[') { $skip = $false }
+            if (-not $skip) { $line }
+          }
+          Set-Content -Path $path -Value $kept
+          Get-Content $path
+
+      - name: 单元测试
+        run: cargo test --locked
+
+      # 脚本内部执行 cargo build --release --features windows-gui，
+      # 产出 pin-tool.exe（控制台入口）与 pin-toolw.exe（无控制台入口）。
+      - name: 打包（含 windows-gui 发布构建）
+        run: powershell -ExecutionPolicy Bypass -File packaging\package-windows.ps1
+
+      # 与安装目录的校验步骤一致：解压后用包内 SHA256.txt 复核两个 exe。
+      - name: 校验包内 SHA256
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem target\pin-tool-*-windows-x64.zip | Select-Object -First 1
+          if (-not $zip) { throw '未找到打包产物' }
+          $dest = Join-Path $env:RUNNER_TEMP 'pkg'
+          Expand-Archive -Path $zip.FullName -DestinationPath $dest -Force
+          Push-Location $dest
+          try {
+            foreach ($line in Get-Content SHA256.txt) {
+              $hash, $name = $line -split '\s+', 2
+              $actual = (Get-FileHash $name -Algorithm SHA256).Hash.ToLower()
+              if ($actual -ne $hash) { throw "SHA256 不匹配：$name" }
+            }
+            Get-ChildItem | Select-Object Name, Length
+          } finally {
+            Pop-Location
+          }
+
+      - name: 上传 Windows 发布包
+        uses: actions/upload-artifact@v4
+        with:
+          name: pin-tool-windows-x64
+          path: pin-tool/target/pin-tool-*-windows-x64.zip
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    # 只有推 v* 标签才发布；main/PR 的构建结果留在 Actions artifacts。
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pin-tool-windows-x64
+          path: dist
+
+      - name: 发布到 GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          # 两个打包 workflow 可能同时为同一个 tag 建 release：
+          # 已存在就复用，创建冲突则忽略，随后上传自己的产物。
+          gh release view "$tag" >/dev/null 2>&1 \
+            || gh release create "$tag" --title "$tag" --generate-notes \
+            || true
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            if gh release upload "$tag" dist/*.zip --clobber; then ok=1; break; fi
+            sleep 5
+          done
+          [ "$ok" = 1 ]

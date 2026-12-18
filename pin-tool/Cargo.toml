@@ -1,0 +1,128 @@
+[package]
+name = "pin-tool"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Cross-platform screenshot and pin-to-screen tool"
+license = "MIT"
+
+[features]
+# 默认保留 Wayland ScreenCast/PipeWire 回退，行为与旧构建一致。
+# X11-only 部署（例如 UOS 20 云桌面）可用 --no-default-features 构建：
+# 这样既不要求 libpipewire 开发包，最终二进制也不再硬链接 libpipewire-0.3.so.0。
+default = ["wayland-screencast"]
+wayland-screencast = ["dep:pipewire"]
+# 生成 Windows 无控制台入口 pin-toolw.exe；Linux 默认构建不产出它。
+windows-gui = []
+
+[[bin]]
+name = "pin-tool"
+path = "src/main.rs"
+
+[[bin]]
+name = "pin-toolw"
+path = "src/bin/pin-toolw.rs"
+required-features = ["windows-gui"]
+
+[dependencies]
+anyhow = "1"
+arboard = { version = "3.4", features = ["wayland-data-control"] }
+clap = { version = "4.5", features = ["derive"] }
+dirs = "5"
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+egui = "0.31"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ab_glyph = "0.2"
+# OCR：只用同步 HTTP + rustls，不引入 tokio/reqwest。`tls` 自带 webpki-roots，
+# Windows 与 Ubuntu 都不依赖系统 OpenSSL。
+ureq = { version = "2", default-features = false, features = ["tls"] }
+base64 = "0.22"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+fs2 = "0.4"
+global-hotkey = "0.7"
+xcap = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", features = ["screenshot", "screencast", "global_shortcuts", "wayland"] }
+tokio = { version = "1", features = ["rt", "time"] }
+percent-encoding = "2"
+pipewire = { version = "0.9", optional = true }
+ksni = { version = "0.3", features = ["blocking"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+# XWayland 上按像素设置输入区域（洞透明 + 鼠标穿透）。只用于 pin 窗口，
+# 原生 Wayland 后端不使用；纯 Rust，不引入 C 依赖。
+x11rb = { version = "0.13", features = ["shape", "xkb"] }
+# 取真实窗口句柄（X11/XWayland）用于设置 SHAPE 输入区域；eframe 已依赖同版本。
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+# 在 Windows 上额外启用 wgpu 后端：企业云桌面/无 GPU 虚拟机只有 OpenGL 1.1，
+# 需要用 D3D12（没有 GPU 时自动落到系统自带的 WARP 软件光栅器）作为回退。
+# Cargo 会按目标合并 feature，Linux 构建不会引入 wgpu。
+eframe = { version = "0.31", default-features = false, features = [
+    "glow",
+    "wgpu",
+    "default_fonts",
+    "wayland",
+    "x11",
+] }
+
+# eframe 只为 wgpu 打开了 metal/webgpu；Windows 上必须显式启用 dx12，
+# 否则 wgpu 找不到任何后端（有 Vulkan 驱动的机器会碰巧走 Vulkan，
+# 没有显卡驱动的云桌面则直接 NoSuitableAdapter）。
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
+
+# 进程存活探测、贴图窗口样式修正与开机自启注册表。
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
+    "Win32_Security",
+    # GetUserNameExW(NameSamCompatible) 取真实登录用户名：daemon 事件名不能只依赖
+    # 可被父进程改写的 USERNAME 环境变量。
+    "Win32_Security_Authentication_Identity",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    # 「另存为」用 comdlg32 的 GetSaveFileNameW（PIN-3）：该函数与
+    # OPENFILENAMEW / OFN_* 常量都在 Win32_UI_Controls_Dialogs 下。
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg = "0.55"
+# 窗口创建/显示前就拿到真实 HWND 做样式修正（与 Linux 侧同一版本）。
+raw-window-handle = "0.6"
+tauri-winrt-notification = "0.8"
+tray-icon = "0.26"
+
+[dev-dependencies]
+tempfile = "3"
+
+[build-dependencies]
+# Windows 资源：把 assets/app-icon.ico 以及产品/版本信息嵌进 exe。
+# 资源管理器、任务栏、Alt-Tab 读的是 exe 里的 RT_GROUP_ICON，不是运行时窗口图标。
+# 只在 Windows 上真正执行（见 build.rs 的 cfg 守卫），Linux 构建不调用它。
+winresource = "0.1"
+
+[profile.release]
+# 体积优先的优化档：egui/eframe 每帧的布局与样式代码对 -O3 与 -Os 的差别
+# 不敏感（实测 14.35 → 11.39 MB/个 exe），配合 7z 实心压缩整包缩小约 70%。
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+# 发布物去掉符号表：体积更小，Windows 安全软件扫描也更快。
+strip = "symbols"
+
+# 本地补丁：UOS 20 自带 Xorg 1.20.4 的 GLX 旧实现会让 winit/glutin 报
+# GLXBadContextTag；补丁支持通过 PIN_TOOL_EGL_FIRST 优先走 EGL。
+[patch.crates-io]
+glutin-winit = { path = "vendor/glutin-winit" }

@@ -1,1 +1,3 @@
 target/
+# 打包产物（UOS 20 绿色包等），由 packaging 脚本生成，不入库
+dist/

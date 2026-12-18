@@ -1591,7 +1591,7 @@ impl eframe::App for PinApp {
         let painter = ctx.layer_painter(egui::LayerId::background());
 
         // wgpu(D3D12) 下窗口不透明，留白会直接露出底色；铺一层深灰，
-        // 配合 1.5pt 的窄留白，看起来是一条细边框而不是粗黑框。
+        // 配合 2pt 的窄留白，看起来是一条细边框而不是粗黑框。
         if !crate::renderer::supports_transparent_windows() {
             painter.rect_filled(rect, 2.0, Color32::from_rgb(24, 24, 24));
         }

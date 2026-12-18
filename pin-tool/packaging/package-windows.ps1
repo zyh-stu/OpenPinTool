@@ -3,7 +3,7 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File packaging\package-windows.ps1
 #
-# Output: target\pin-tool-<version>-windows-x64.zip
+# Output: dist\pin-tool-<version>-windows-x64.zip（与 Linux 绿色包同目录，文件名区分平台）
 
 $ErrorActionPreference = 'Stop'
 # rsproxy does not need the local proxy; avoid cargo picking a stale 127.0.0.1 proxy.
@@ -89,7 +89,10 @@ try {
     }
     Set-Content -Path (Join-Path $stage 'SHA256.txt') -Value $hashes -Encoding Ascii
 
-    $zip = Join-Path $root "target\pin-tool-$version-windows-x64.zip"
+    # 发布包统一放 dist\（target\ 会被 cargo clean 清掉）；文件名带平台后缀区分环境。
+    $dist = Join-Path $root 'dist'
+    New-Item -ItemType Directory -Force $dist | Out-Null
+    $zip = Join-Path $dist "pin-tool-$version-windows-x64.zip"
     Remove-Item $zip -ErrorAction SilentlyContinue
     # 用 .NET 的 ZipFile 直接压目录（一次系统调用，不走 PS 对象管道）。
     # 为什么不用 7z：`-mx=9` 实心压缩能把两个 exe 的跨文件冗余消掉（12.3 → 3.9 MB），

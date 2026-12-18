@@ -2,7 +2,8 @@
 
 > 只记「下次还会再踩」的东西：**现象 → 根因 → 规则**。每条都有日志或命令作证；
 > 实现细节见 `DESIGN.md`，变更历史见 `CHANGELOG.md`。
-> 动 Windows 平台相关代码（DPI、窗口几何、输入注入、日志、打包）之前先读一遍。
+> 动 Windows / Linux 平台相关代码（DPI、窗口几何、输入注入、日志、打包）之前先读一遍。
+> 2026-12-19 做过一次集中去重与校正（一次性特例）；此后恢复**只追加**，不改历史条目。
 
 ## 1. Windows DPI 与窗口几何
 
@@ -48,15 +49,17 @@
 ### 2.1 不要长期占用指针
 
 - **现象**：滚动截图期间鼠标被钉在选区中心，结束后还被拽回原位。
-- **根因**：`SetCursorPos(center)` 之后一直等到 `PlatformWheel::drop` 才恢复。
-- **规则**：优先 `PostMessage(WM_MOUSEWHEEL)` 投递（完全不碰指针）；只有**从未追加过
-  内容**时，连续两轮没有新增才回退到 `SendInput`。已经拼过内容后连续无新增按「到底」
-  处理，不再注入——否则每次长图到底都会把光标拽到选区中心并抢一次前台。
-  根因是 `silent_posts` 达到固定 2 轮就永久切 `SendInput`，而「到底」需要 3 轮无新增，
-  必然先触发回退；「页面没动」与「Post 没生效」必须分开判定。
-  回退时指针只在**注入的那一瞬间**需要目标点（部分应用用消息坐标做命中测试），
-  `SendInput` 之后立刻 `SetCursorPos(old)`；不要在 `Drop` 里恢复。
-  调试日志保留 `cursor_before=… after=…`，可直接确认还原生效。
+- **根因**：`SetCursorPos(center)` 之后一直等到 `PlatformWheel::drop` 才恢复；以及历史上
+  `silent_posts` 固定 2 轮就永久切 `SendInput`，与「到底」需要 3 轮无新增的预算重合。
+- **规则**：优先 `PostMessage(WM_MOUSEWHEEL)` 投递（完全不碰指针）。`PostMessage` 成功
+  不代表目标响应，只有下一帧 `added > 0` 才算生效；「页面没动」与「Post 没生效」分开判定。
+  - 从未追加过内容：连续 2 轮无新增才回退到 `SendInput`。
+  - 已追加过内容：连续无新增是「到底」预算，不提前回退；第 3 轮确实要切换策略时，
+    调用方必须把**切换的那一轮**从 `Stable` 预算中剔除，至少让 `SendInput` 真正执行一次
+    （见 §11.42），再按正常阈值判到底。
+  - 回退时指针只在**注入的那一瞬间**需要目标点（部分应用用消息坐标做命中测试），
+    `SendInput` 之后立刻 `SetCursorPos(old)`；不要在 `Drop` 里恢复。
+  - 调试日志保留 `cursor_before=… after=…`，可直接确认还原生效。
 
 ### 2.2 不要在用户桌面上注入全局快捷键做自动验证
 
@@ -126,16 +129,20 @@
 
 ## 4. 滚动截图的行为判定
 
-- 自动滚轮是两阶段：先 `PostMessage(WM_MOUSEWHEEL)`（不动光标），连续 2 轮没有新增内容
-  才回退 `SendInput`。日志判定：`scroll: wheel posted target=… pid=…` 表示消息已投递；
-  `scroll: wheel post silent 2 times, switching to SendInput` 表示已经切换。
+> 行为规格以 `DESIGN.md §4.2.1` 为准；这里只留排查时最常用的日志与阈值。
+
+- 自动滚轮两阶段：先 `PostMessage(WM_MOUSEWHEEL)`（不动光标）；从未追加过内容时连续 2 轮
+  无新增回退 `SendInput`，已追加过内容时按 §2.1 / §11.42 的切换轮豁免规则执行。
+  日志判定：`scroll: wheel posted target=… pid=…` 表示消息已投递；
+  `scroll: wheel post silent N times, switching to SendInput` 表示切换。
   **投递成功不等于目标响应**，仍以 `added` 是否大于 0 为准。
 - 找目标的规则：按 Z 序取首个「非本进程、可见、可用、非 `WS_EX_LAYERED|WS_EX_TRANSPARENT`」
   的顶层窗口，再逐层下钻到子窗口。自己的 HUD/覆盖层只带 `WS_EX_TRANSPARENT` 时不能排除，
   必须两个扩展样式同时存在才是穿透层。
 - 停止条件：**已追加过内容** → 连续 3 帧无新增 = `Stable`（到底）；
-  **一次都没追加过** → 继续下探到 `silent_step_limit`（24 轮）才 `NoProgress`
-  （选区里没有滚动内容，或整块纯色在像素上与“到底”不可区分）。
+  **一次都没追加过** → 继续下探（连续无新增至少 1.5 秒且 ≥3 帧；整帧连续不变到
+  `silent_step_limit=24` 轮）才 `NoProgress`（选区里没有滚动内容，或整块纯色在像素上
+  与“到底”不可区分）。手动模式不套用静默/无进展预算，只接受显式结束或硬上限。
 - 「滚两次就停」通常不是 bug：选区落在固定背景、图片、固定表头/页脚上，页面滚了但
   选区像素不位移。日志判定：`scroll: finish frames=… appended=0 stop=NoProgress`。
 - 会话上限：90 秒 / 20000px；自动模式 600 帧、手动模式 2400 帧；
@@ -162,24 +169,9 @@
     `hotkeys.json` 显示 x11 后端 F1/F3 注册成功（`error: null`），但
     `xdotool key F1` / `keydown`+`keyup` 都不产生 `daemon: spawned snip` 日志。
     用 0.3.9 旧二进制对照同样不触发——**环境限制，不是回归**。
-  - **根因（推断）**：xdotool 走 XTEST 合成按键，无 WM 时没有焦点路径，
-    daemon 的 passive grab 收不到；真实键盘路径未验证（实机 X11 已被
-    Wayland 会话取代）。
   - **规则**：Xvfb 里验证 daemon 的 F1/F3 语义走 `pin-tool trigger snip|paste`
-    （同一个 `Command` 通道，等价于 gnome-custom 快捷键的派发路径）；
-    键盘交互（拖拽后的 Esc / Enter / F3）用 `xdotool mousemove … mousedown … mouseup`
-    加 `xdotool windowfocus --sync <winid>` 可用。托盘污染与清理见下一条。
-- **X11 自动化点击会被 Xwayland 的 EI/远程控制授权静默拦截**（2026-11-21）：
-  - **现象**：用 `xdotool click` 验证贴图右键菜单时，系统弹出「远程控制」授权框
-    （会话名 `oeffis_1_…`），用户拒绝后注入被静默丢弃，后续点击毫无反应，
-    菜单「没出现」与「被压在下面」的结论都不可靠。
-  - **根因**：Ubuntu 的 `liboeffis1` 只被 `xwayland` 依赖；Xwayland 启动参数含
-    `-enable-ei-portal`，XTest 注入经 RemoteDesktop portal（EI/EIS）转发。首次使用
-    需要用户授权，拒绝后 XTest 失效。与 pin-tool 无关（产品零 RemoteDesktop 调用）。
-  - **规则**：涉及鼠标的验证（点击/拖拽/滚轮/悬停）一律通知用户手动验证，
-    不用自动脚本注入；自动化只做不依赖指针的检查（窗口树、SHAPE 区域、日志、单测）。
-    需要 xdotool 的旧 X11/Xvfb 流程只适用于 `Xvfb`（无 EI），不适用于 XWayland 实机。
-
+    （同一个 `Command` 通道，等价于 gnome-custom 快捷键的派发路径）。
+    鼠标交互（点击/拖拽/滚轮/悬停）一律按 `AGENTS.md` 人工验证，不用自动脚本注入。
 - **eframe 子 viewport 的可见性只在创建时应用 builder**（2026-11-21）：
   - **现象**：贴图右键菜单在 Windows 正常、Linux X11 上永远不出现；日志显示
     `menu viewport painted`（内容已画完）却看不到窗口。
@@ -187,15 +179,15 @@
     **创建窗口**时读取 builder 的 `visible`；之后重建 builder 不会改变已存在窗口。
   - **规则**：需要「先隐藏测量再显示」的 viewport，必须在其首帧画完后显式
     `send_viewport_cmd(ViewportCommand::Visible(true))`；不要依赖重建 builder。
-
+    Windows 的执行顺序不同（屏幕外可见创建，见 §8.4 / §11.20）。
 - **X11 下两个 `_NET_WM_STATE_ABOVE` 窗口的堆叠顺序不可靠**（2026-11-21）：
   - **现象**：贴图右键菜单被压在贴图窗口下面（Windows 正常）。
   - **根因**：贴图与菜单都声明 always-on-top，X11 的 WM 不保证后映射者在上；
     `WindowLevel(Normal)` 在菜单打开瞬间也未必立即生效。
   - **规则**：菜单类窗口用 `WM_TRANSIENT_FOR` 指向父窗口（WM 会把 transient 排在
     父窗之上），再按尺寸匹配做一次 `StackMode::ABOVE` 兜底；eframe 子 viewport 的
-    标题不落 `WM_NAME`，匹配窗口只能靠「本进程 + 非主窗 + 几何尺寸」。
-
+    标题不落 `WM_NAME`，匹配窗口只能靠「本进程 + 非主窗 + 几何尺寸」，同时校验
+    `_NET_WM_PID` 避免改到无关窗口。
 - **在日志里输出单一可判定值**：`zoom=`、`SCALE-MISMATCH`、`stop=NoProgress`、
   `cursor_before/after`，下次直接从日志下结论。
 - 事件循环是否卡死：看 `snip ui: frame=` 是否递增，而不是看窗口画没画出来。
@@ -206,16 +198,10 @@
 - **长图历史回放用日志判定**：`history: replay tall <n>/<total> (<W>x<H>)` = 进入长图视口；
   `history: replay base ...` = 普通底图；`history: back to live capture tall=true/false` =
   回到当前画面（长图 / 普通）。启动行 `N replayable / M areas` 可确认长图已进入 `,`/`.` 列表。
-  2026-11-28 实机：滚动长图 919×1703 完成贴图后，F1 里连续出现
-  `replay tall 118/119 (919x1703)`，之后回到普通底图；本次会话无 `panicked` / `ERROR`，
-  收尾 `timing: finish history=87ms`。
-- **不要用 WSL 做任何构建或验证**：项目规则禁止在 WSL/本地 Linux 环境里
-  `cargo check/test`；Linux 验证只在独立 Ubuntu 26.04.1 LTS 环境执行
-  （见 `docs/linux-verification.md`），UI 验收放在真实 Windows / Ubuntu 桌面。
 - 无头/无交互地验收 GUI 路径：`pin-tool capture --out shot.png` 抓的是**合成后的屏幕**
   （覆盖层、贴图、结果窗都在里面），再用图片查看器判断按钮/窗口是否渲染；
-  需要点击时用 `SetCursorPos` + `mouse_event`（先 `SetProcessDpiAwarenessContext(-4)`，
-  否则坐标按缩放被虚拟化），并在**同一个脚本进程**里完成“右键 → 点击”，
+  需要点击时优先人工验证；若在 Windows 上必须脚本驱动，先 `SetProcessDpiAwarenessContext(-4)`
+  （否则坐标按缩放被虚拟化），并在**同一个脚本进程**里完成“右键 → 点击”，
   中间另起进程会让 egui 因失焦关掉弹出菜单。
 - 跨进程行为用进程表断言：`Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*__ocr-view*" }`。
   注意过滤条件会匹配到**当前 PowerShell 自己**（命令行里含同一字符串），必须排除 `$PID`，
@@ -335,25 +321,20 @@
 - **根因**：`SetWindowRgn` 是**整窗**的绘制裁剪 + 命中测试；而 egui 的 `context_menu` 是同一
   窗口里的 popup，高度又受窗口客户区限制。任何“往窗口里画菜单”的方案都绕不开这两条。
 - **规则**：右键菜单改用独立 deferred viewport（`show_viewport_deferred`），按右键位置定位、
-  按显示器工作区钳制，内容量出后再调窗口大小。菜单打开期间**不要**再为了菜单去清
-  `SetWindowRgn` 的区域（菜单已不在该窗口里），也不要给菜单做“洞内例外”。
-  独立窗口没有二级弹层的空间，子菜单改成同窗口翻页；选中/`Esc` 关闭后把焦点还给贴图。
-  Wayland 没有客户端定位协议，菜单位置只能由合成器决定（已知限制）。
-- **验收**：用 424×224 的小贴图右键，菜单应完整显示到窗口下边界之外；日志有
-  `pin: menu open anchor=…` + `pin: menu viewport size=…`，选中后 `pin: menu pick …`，
-  Esc 关闭是 `pin: menu dismiss escape`。
-
-- **补充（2026-11-26）**：
-  - **命中区只到图片本身**：贴图窗口含 `PIN_PAD` 阴影留白，留白上右键不弹菜单；
-    Clear 模式下透明洞是穿透区，即使窗口区域因 DPI/系统原因没拦住，也不在 alpha=0 像素上弹。
-  - **首帧不能直接出现在锚点**：Windows 不兑现 `with_visible(false)`，菜单窗口若在锚点创建，
-    会先闪一个“估算尺寸的空白默认窗口”。Windows 的正确做法是：**创建时就 visible，但位置
-    放在屏幕外**（`with_active(false)` 会让 winit 用 `SW_SHOWNOACTIVATE`），量出真实尺寸并
-    画完一帧后只用 `OuterPosition` 移回锚点；**不要再发 `Visible(true)`**——显式显示会激活
-    菜单窗口、让贴图 `NCACTIVATE(0)` 并闪 DWM 白带（见 11.24）。其他平台仍按“隐藏测量 →
-    显式 Visible(true)”处理。
-  - 验收：首个右键不应出现空白小窗；菜单打开后不应自动 `menu dismiss outside (pin window blurred)`；
-    在阴影留白/透明洞上右键不应打开菜单。
+  按显示器工作区钳制，内容量出后再调窗口大小；菜单打开期间不要为了菜单去清 Windows 的
+  `SetWindowRgn` 区域，也不要给菜单做“洞内例外”。独立窗口没有二级弹层的空间，子菜单改成
+  同窗口翻页；选中/`Esc` 关闭后把焦点还给贴图。Wayland 没有客户端定位协议，菜单位置只能由
+  合成器决定（已知限制）。
+- **命中与窗口细节**：
+  - 命中区只到图片本身：`PIN_PAD` 阴影留白右键不弹菜单；Clear 模式下透明洞不在 alpha=0
+    像素上弹菜单。
+  - 菜单显示顺序、不抢焦点、`WS_POPUP`、原生标题栏闪现、直角描边与铺底、不透明后端的尺寸策略：
+    分别见 §11.20、§11.21、§11.24、§11.43、§11.45、§11.22、§11.23、§11.54。
+  - X11 打开菜单时把贴图临时降为 `Normal`，**所有**收起路径（失焦、Esc、选中项）都必须调用
+    `restore_window_level` 恢复 `AlwaysOnTop`（见 §11.26）。
+  - 验收：用 424×224 的小贴图右键，菜单应完整显示到窗口下边界之外；日志有
+    `pin: menu open anchor=…` + `pin: menu viewport size=…`，选中后 `pin: menu pick …`，
+    Esc 关闭是 `pin: menu dismiss escape`。
 
 ### 8.5 GDI 截图看不到 egui 窗口：GL 内容不进桌面 DC
 
@@ -380,13 +361,10 @@
 
 ## 9. 流程
 
-- 打包三步（见 `AGENTS.md`）：打包 → 把发布包（zip）解压覆盖安装目录（`D:\tools\pin-tool`，
-  不保留 `bak\` 备份）→ 从安装目录启动并核对进程路径、热键、日志。需要回滚时用
-  `git` 退回上一个提交重新打包。
-- 每轮修复在 `CHANGELOG.md` 记「现象 + 根因 + 修复」，并附验证数据（次数/概率/日志行）。
-- 新增长期有效的日志判定时，同时更新本文件第 6 节，让下次排查不必重新推理。
+打包、安装、提交、CHANGELOG 与验证范围等团队约定统一见 `AGENTS.md`，本文不重复。
+新增长期有效的日志判定时，同步更新 §6。
 
-## 10. 渲染与云桌面（2026-11）
+## 10. 渲染与云桌面
 
 ### 10.1 eframe 的 wgpu 默认没有 dx12 后端
 
@@ -405,12 +383,10 @@
 - **根因**：`wgpu-hal` 的 DX12 surface 只报告 `CompositeAlphaMode::Opaque`，
   `egui-wgpu` 把 `with_transparent(true)` 降级为不透明合成；原来的 6pt 阴影留白
   直接露出深色底，200% 缩放下就是 12px 黑框。
-- **规则**：不透明后端关掉透明、留白缩到 1.5pt、跳过阴影只留 1px 高光边；
-  透明后端保持 6pt + 阴影不变；贴图右键菜单的独立 viewport 同样要先铺窗口底色，
-  否则 `Frame::menu` 的 6pt 圆角四角会露出清屏黑色。
-- **验证（2026-11-17）**：临时把 `runtime/renderer` 写成 `wgpu`，打开贴图右键菜单后
-  截屏取菜单窗口左上角像素为 `#F8F8F8`（窗口底色），不再是黑色；日志
-  `renderer: wgpu backend=Vulkan adapter=...` 确认走了 wgpu 路径。
+- **规则**：不透明后端关掉透明、留白缩到整数 2pt（`PIN_PAD_OPAQUE`，避免 1.5pt
+  亚像素取整成不等宽黑边）、跳过阴影只留 1px 高光边；透明后端保持 6pt + 阴影不变。
+  菜单 viewport 无论后端都要铺窗口底色（见 §11.22 / §11.23）；不透明后端不得用固定
+  偏大窗口尺寸（见 §11.54）。
 
 ### 10.3 宿主机全局热键会抢走虚拟机里的 F1/F3
 
@@ -445,9 +421,6 @@
 - **规则**：Windows 控制通道以 `snip-active` 文件里的实际 pid 为准（该文件由真正
   创建覆盖层的进程写入），`SNIP_PID` 只作兜底；日志里看到
   `daemon: snip active pid <pid>（spawn=<pid>）` 说明发生了重拉。
-- **验证**：本机 OpenGL 4.6 无法制造 glow 失败；已核对 `SnipActive::new()` 在
-  窗口创建闭包内写入、`run_native` 失败后旧进程不会执行到那里。云桌面/GL 1.1
-  环境仍需实机确认 F1/F3。
 
 ### 10.6 WGL 预检不能证明 egui_glow 一定可用
 
@@ -487,7 +460,7 @@
   判定必须在构建 `ViewportBuilder` 之前可用，不能依赖 `run_native` 里才设置的 env。
   日志判定：`renderer: transparent_windows=false (egl_first=true compositor=...)`。
 
-## 11. 跨进程与平台 API（2026-11-18 复核）
+## 11. 跨进程与平台 API
 
 ### 11.1 Windows 热键必须逐动作保存注册结果
 
@@ -629,12 +602,15 @@
 - **根因**：写路径也用 `open_subkey`，键不存在就直接报错。
 - **规则**：写路径用 `create_subkey`；读/删除仍只打开，不为了读或删而创建空键。
 
-### 11.19 日志轮转只做 best-effort
+### 11.19 日志轮转只做 best-effort，归档数量必须有上限
 
-- **现象**：长期 `--debug` 后 `debug.log` 涨到几百 MB。
-- **根因**：固定 append，无上限；但多进程同时持有句柄时 `rename` 可能失败。
-- **规则**：启动时超过 8MB 尝试轮转为 `.1`，失败继续追加并记一行说明；宁可持续写，
-  不能因为轮转失败丢日志或阻断启动。
+- **现象**：长期 `--debug` 后 `debug.log` 涨到几百 MB；改成唯一归档名后旁边出现大量
+  `debug.log.archive-*`，只增不删，磁盘持续增长。
+- **根因**：固定 append 无上限；多进程同时持有句柄时 `rename` 到 `.1` 可能失败，只能用
+  唯一名；唯一归档若不计份数就会每 8MB 永久多一个文件。
+- **规则**：超过 8MB 尝试轮转为 `.1`，失败则改用带固定前缀的唯一归档名
+  （`debug.log.archive-…`）继续写；轮转失败不能丢日志或阻断启动。轮转后清理超出保留
+  份数（本项目 3 份）的最旧归档，`.1` 保持不动；删除失败静默，但数量必须有界。
 
 ### 11.20 菜单 viewport 首帧可见会露出黑色交换链
 
@@ -643,25 +619,21 @@
 - **根因**：右键菜单开在独立的 deferred viewport，首帧还不知道内容尺寸，用
   `MENU_EST_SIZE`（230×170pt）开窗；`ViewportBuilder` 默认 `visible = true`，而
   wgpu(D3D12) 的交换链不透明、egui 清屏色是 `[0,0,0,0]`，窗口在第一次 present
-  **之前**就已经被 DWM 显示，估算尺寸里多出来的区域全是黑。第一帧量出真实尺寸
-  （实测常见 134.5×149.5pt）写回共享状态，主循环下一帧才把窗口 resize 到真实尺寸，
-  于是黑块随 resize 逐帧收缩。`menu_viewport_ui` 里用 `window_fill()` 铺背景只能盖住
-  **已绘制**的帧，盖不住首帧显示与每次 resize 的间隙。eframe 自带的「首帧隐藏」
-  （`EpiIntegration::post_rendering` 的全局 `is_first_frame`）只对 root viewport
-  生效，后创建的 deferred viewport 不吃这套。
-- **规则**：deferred viewport 一律 `.with_visible(false)` 创建；必须等「量出真实尺寸
-  → 以该尺寸**隐藏地绘制完一帧**」之后再 `.with_visible(true)`。判断画完了要用
-  `ctx.screen_rect().size()` 与实测尺寸比较，不能只看 `size.is_some()`，否则显示时
-  交换链仍是估算尺寸的内容。`Visible` 与 `InnerSize` 在 `ViewportBuilder::patch` 里
-  都是命令（不触发 `recreate_window`），所以这套分阶段显示不需要重建窗口。  **任何
-  在窗口可见后的 resize 都会重建交换链并露黑**：根菜单与缩放页内容尺寸不同
-  （172.5×149.5 / 172.5×112.5），翻页时跟着 resize 实测会露两帧黑
-  （采样黑像素 1522→7923）。wgpu 不透明后端把窗口尺寸钳到「所有页面最大内容」
-  的下限并固定即可（多出的区域由 `window_fill()` 铺成菜单底色）；**glow 透明
-  后端绝对不能钳**，那里没有内容可画，实测会在菜单右侧留下一条常驻黑带
-  （每行 44/190 个采样点为纯黑 `(0,0,0)`），只能保留翻页的短暂黑帧。新增菜单项
-  时同步调大该下限。另外窗口隐藏期间 `viewport().focused == Some(false)`，
-  靠 `seen_focus` 门控才不会把没抢到焦点误判成「点击外部」而秒关。
+  **之前**就已经被 DWM 显示，估算尺寸里多出来的区域全是黑。第一帧量出真实尺寸后
+  主循环下一帧才把窗口 resize 到真实尺寸，于是黑块随 resize 逐帧收缩。
+  `window_fill()` 只能盖住已绘制的帧，盖不住首帧显示与每次 resize 的间隙；eframe 的
+  「首帧隐藏」只对 root viewport 生效。
+- **规则**：必须先拿到最终尺寸、按该尺寸画完一帧，再让用户看见；判断画完要用
+  `ctx.screen_rect().size()` 与实测尺寸比较，不能只看 `size.is_some()`。
+  - Windows：创建时就 visible，但位置放在屏幕外，`with_active(false)` 走
+    `SW_SHOWNOACTIVATE`；量完尺寸并画完一帧后只用 `OuterPosition` 移回锚点，
+    **不要再发 `Visible(true)`**（显式显示会激活菜单、让贴图 `NCACTIVATE(0)` 闪白带，
+    见 §8.4 / §11.21 / §11.24）。
+  - 其他平台：隐藏创建（`with_visible(false)`），量出真实尺寸并画完一帧后显式
+    `Visible(true)`（eframe 只在创建时应用 builder 的 visible）。
+  - 可见后不要 resize：不透明后端也不再用固定偏大的最小窗口尺寸（旧 `MENU_MIN_SIZE`
+    已删除）；根菜单用实测尺寸，缩放页把少掉的行数均摊到控件间距，撑满同一高度
+    （见 §11.54）。glow/wgpu 两种后端都要铺窗口底色（见 §11.22）。
 
 ### 11.21 菜单窗口抢焦点会让贴图闪出 Windows 原生标题栏
 
@@ -674,20 +646,15 @@
   出现在菜单 viewport 显示 / 贴图窗口 `WM_NCACTIVATE(0)` 前后：菜单窗口默认
   `active = true`，一显示就抢走焦点，DWM 在激活切换的过渡帧里按「带标准标题栏」
   的布局合成贴图窗口。消息钩子显示过渡期间没有 `WM_NCCALCSIZE` / `WM_NCPAINT`，
-  只有激活切换与 `WINDOWPOS`，说明不是应用画的。**两个看似合理的修法实测都无效**：
-  创建后把 `GWL_STYLE` 改成 `WS_POPUP`（DWM 已缓存创建时的 frame，
-  `SWP_FRAMECHANGED` 清不掉），以及
-  `DwmSetWindowAttribute(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED)`
-  （返回 `hr=0` 但 Win8+ 忽略该策略）。真正有效的是让菜单窗口别抢焦点：
-  `.with_active(false)` → winit 走 `SW_SHOWNOACTIVATE`，`NCACTIVATE(0)` 消失，
-  连拍里弹出瞬间与后续「点击外部」都不再出现白色带。
-- **规则**：临时菜单类 viewport 一律 `.with_active(false)`；不要靠改窗口样式或
-  DWM 策略去擦 DWM 缓存。代价是菜单窗口从未被激活时 `viewport().focused` 一直
-  是 `false`，`seen_focus` 永不置位，「右键后直接点外部」关不掉菜单，必须用
-  **主窗口失焦**兜底关闭；只在菜单已显示（`painted`）后计数。判定这类闪现必须用
-  穿透 + 蒙板两种模式做同样的高速连拍对照并统计顶部条带颜色，肉眼看稳定帧、
-  或只凭「哪个模式更容易注意到」都会误判根因。`with_active(false)` 只覆盖
-  「弹出瞬间」，之后的点击仍会激活菜单窗口，见 11.24。
+  只有激活切换与 `WINDOWPOS`，说明不是应用画的。**创建后把 `GWL_STYLE` 改成
+  `WS_POPUP` 实测无效**：DWM 已缓存创建时的 frame，`SWP_FRAMECHANGED` 清不掉
+  （正确做法是创建前钩住，见 §11.43）。
+- **规则**：临时菜单类 viewport 一律 `.with_active(false)`；不要靠创建后改窗口样式
+  去擦 DWM 缓存。代价是菜单窗口从未被激活时 `viewport().focused` 一直是 false，
+  `seen_focus` 永不置位，「右键后直接点外部」关不掉菜单，必须用**主窗口失焦**兜底关闭，
+  且只在菜单已显示（`painted`）后计数；点击菜单仍会激活它，需再加 §11.24 的
+  `WM_MOUSEACTIVATE` 子类化。判定这类闪现必须用穿透 + 蒙板两种模式做同样的高速连拍
+  对照并统计顶部条带颜色，肉眼看稳定帧或只凭「哪个模式更容易注意到」都会误判根因。
 
 ### 11.22 圆角菜单四角露出黑色直角
 
@@ -697,27 +664,24 @@
   `[0,0,0,0]`；而菜单 viewport 的窗口本身是直角矩形。原代码只在
   `!supports_transparent_windows()`（wgpu 不透明交换链）时才用 `window_fill()`
   铺满整个 viewport，注释假定透明后端（glow）的四角会透出下层。实测 Glow 下
-  枚举标题 `pin-tool-pin-menu` 的窗口得到 `(1024,824)-(1369,1123)`，四个角
-  15×15 物理像素里**各有 12 个纯黑**，其余是 `(248,248,248)`：透明窗口的
-  alpha=0 区域在这套 DWM / 远程桌面环境下被合成成黑色，并没有透出下层。
-- **规则**：菜单 viewport **无论后端都铺满 `window_fill()`**。底色与菜单内部
-  同色，圆角描边仍然可见，用户看不到直角边界；不要再保留按
-  `supports_transparent_windows()` 分支的铺底逻辑，也不要依赖「alpha=0 会自动
-  透出下层」这个假设。验证方式：枚举菜单窗口矩形，取四角各 15×15 物理像素
-  统计颜色，纯黑像素必须为 0；Glow 与 wgpu 两个后端都要测。
+  四个角各有 12/15×15 物理像素为纯黑：透明窗口的 alpha=0 区域在这套 DWM /
+  远程桌面环境下被合成成黑色，并没有透出下层。
+- **规则**：菜单 viewport **无论后端都铺满 `window_fill()`**；不要保留按
+  `supports_transparent_windows()` 分支的铺底逻辑，也不要依赖「alpha=0 会自动透出下层」。
+  仅铺底还不够——圆角描边仍可见，见 §11.23。验证：枚举菜单窗口矩形，四角各取
+  15×15 物理像素统计颜色，纯黑像素必须为 0；Glow 与 wgpu 两个后端都要测。
 
 ### 11.23 圆角菜单补平四角后仍看得到圆角痕迹
 
-- **现象**：按 11.22 用 `window_fill()` 铺满 viewport 后黑色没了，但菜单四角仍
-  能看到一段浅灰弧线（截图放大 8 倍很清楚）：边框沿 6pt 圆角弯进来，弧线与窗口
-  直角之间是一块与菜单同色却没有边框的区域，看起来像菜单外套了一圈圆角描边。
-- **根因**：`Frame::menu` 的**描边**跟着圆角走。铺底只改变了圆角外的颜色，弧线
-  本身仍在；窗口是直角矩形，弧线内外的底色相同，反而让这条弧线更显眼。
+- **现象**：按 §11.22 铺满 viewport 后黑色没了，但菜单四角仍能看到一段浅灰弧线：
+  边框沿 6pt 圆角弯进来，弧线与窗口直角之间是一块与菜单同色却没有边框的区域。
+- **根因**：`Frame::menu` 的**描边**跟着圆角走；铺底只改变了圆角外的颜色，弧线
+  本身仍在。
 - **规则**：菜单 viewport 一律画直角——`Frame::menu` 的 `corner_radius(0.0)`、
   `stroke(Stroke::NONE)`，边框改用 `rect_stroke(..., StrokeKind::Inside)` 画在
-  窗口内沿（居中描边落在窗口边界上会被裁掉一半，四条边会看起来比圆角处细）。
-  不要再靠铺底色「盖住」圆角，也不要保留 `Frame::menu` 自带描边。验证方式：
-  截图取菜单四角各 15×15 像素放大，四角必须是直角边框，弧线像素为 0。
+  窗口内沿（居中描边落在窗口边界上会被裁掉一半）。不要再靠铺底色「盖住」圆角，
+  也不要保留 `Frame::menu` 自带描边。验证：截图取菜单四角各 15×15 像素放大，
+  四角必须是直角边框，弧线像素为 0。
 
 ### 11.24 点击菜单窗口仍会激活它，贴图再闪一次原生标题栏
 
@@ -777,9 +741,9 @@
   行宽仍是按标签算出的短宽度 → 右侧一半点不到。
 - **规则**：菜单内容宽度必须由标签自己算定并显式固定（`ui.set_width(宽度)`），
   不要依赖分隔线/可用宽度反向决定；宽度取**所有页面**最长标签（含「800% (当前)」
-  这种最长形式）。0.7.5 起不透明后端也不再使用固定最小尺寸（见 §11.54），行宽
-  直接取标签算出的内容宽度。验证方式：进入缩放页后点任意一行最右端，应命中该项；
-  窗口宽度与根页一致，高度由行距均摊保持相同（不再 resize）。
+  这种最长形式）。不透明后端也不再使用固定最小尺寸（见 §11.54），行宽直接取标签
+  算出的内容宽度。验证方式：进入缩放页后点任意一行最右端，应命中该项；窗口宽度与
+  根页一致，高度由行距均摊保持相同（不再 resize）。
 
 ### 11.28 导出卡死：光栅化按「包围盒像素 × 线段数」放大
 
@@ -806,7 +770,7 @@
   没有重新编译过。
 - **规则**：任何签名变更或 `cfg(unix)` / `cfg(linux)` / `cfg(windows)` 分支改动，
   必须在**两个目标**各编译一次。低成本做法：在独立 Ubuntu 26.04.1 环境跑
-  `cargo test`（并行车道各自用独立 `CARGO_TARGET_DIR`，见 11.2）；
+  `cargo test`（并行车道各自用独立 `CARGO_TARGET_DIR`，见 §11.2）；
   这能覆盖编译与共享单测，但窗口/输入/抓屏行为仍需真实会话验证。
 
 ### 11.30 Win32 消息循环从 `sleep` 轮询改成 `MsgWait` 时，停止必须用事件唤醒
@@ -898,16 +862,6 @@
   回选区内，最后一列/行只平均选区内部的残块。护栏测试应比较
   `pixelated(导出 crop)` 的对应子块，而不是 `pixelated(整张底图)`——后者验证的是错误基准。
 
-### 11.38 「channel 没人唤醒」要先确认生产者是否由同线程消息泵驱动
-
-- **现象**：复核曾判断 Windows 热键事件走 Rust channel、宿主 `MsgWaitForMultipleObjectsEx`
-  只等窗口消息与停止事件，因此最坏有 1 秒延迟。
-- **根因/事实**：`global-hotkey 0.7` 在注册热键的同一线程创建隐藏窗口，`WM_HOTKEY`
-  是线程窗口消息，`QS_ALLINPUT` 会立即唤醒宿主；窗口过程随后把事件写进 channel，
-  主循环同一轮 `try_recv` 就能取到。等待对象确实不含 channel，但不需要。
-- **规则**：怀疑「channel 不会唤醒宿主」前，先确认 channel 的生产者是否由同一线程的
-  消息泵驱动；同线程窗口消息已覆盖该路径。未复现的缺陷不要写进 CHANGELOG。
-
 ### 11.39 固定动作的控制通道不要建模成「连接」
 
 - **现象**：Windows 上 F1/F3/`pin-tool trigger` 偶尔要等 1–2 秒才生效，尤其是某个
@@ -939,15 +893,6 @@
 - **规则**：任何“检测失败后换策略”的计数不能同时用于“结束”判定。切换发生时返回一个
   明确的 `switched` 标志，调用方把该轮从结束/失败预算中剔除并继续下一轮，至少让新策略
   真正执行一次；之后再按正常阈值判定到底。测试要断言新策略的调用次数 ≥1，而不是只断言最终 `Stable`。
-
-### 11.40 日志轮转的归档必须有上限
-
-- **现象**：长跑 `--debug` 的机器磁盘持续增长，`debug.log` 旁边出现大量
-  `debug.log.<时间戳>` 文件。
-- **根因**：为了不覆盖仍被旧进程写入的 `.1`，轮转时改用唯一归档名，但只增不删；
-  每次 8MB 轮转都永久多一个文件。
-- **规则**：唯一归档要带可识别前缀，并在轮转后清理超出保留份数的最旧归档；`.1` 保持不动。
-  删除失败静默（诊断日志不能影响主流程），但数量必须有界。
 
 ### 11.43 winit 每次重设窗口标志都会把 `WS_CAPTION` 加回来
 
@@ -1124,8 +1069,8 @@
 
 ### 11.54 不透明后端的菜单固定下限会在最后一项下面露出空白块
 
-- **现象**（2026-12-19，0.7.4）：UOS 20（旧 Xorg/EGL-first，不透明细边）和 Windows 11
-  （wgpu）的贴图右键菜单在「销毁」下面总是多出一块空白；Ubuntu（glow 透明窗口）正常。
+- **现象**：UOS 20（旧 Xorg/EGL-first，不透明细边）和 Windows 11（wgpu）的贴图
+  右键菜单在「销毁」下面总是多出一块空白；Ubuntu（glow 透明窗口）正常。
   调试日志里两者 `pin: menu viewport size=[180.0 160.0]`，而 Ubuntu 实测根菜单约
   `170.4×147.5`（有洞）或更矮（无洞）。
 - **根因**：不透明后端为规避翻页 resize 导致 wgpu 交换链黑帧，把菜单窗口尺寸钳到
@@ -1141,6 +1086,11 @@
 
 ### 11.55 透明窗口的整窗外发光会从透明洞里透出黑层
 
-- **现象**（2026-12-19）：Ubuntu/XWayland 的贴图切到「空白区域：透明 + 鼠标穿透」后，洞内能看到桌面但整体发黑；Windows 的 `SetWindowRgn` 与 UOS 的 XShape 不透明细边路径看起来正常。
-- **根因**：`PinApp::paint` 的 6 层外发光阴影用 `rect.shrink(inset)` 画在整窗上（最外层 inset=0，直接覆盖图片区域）；不透明图片盖住了它，但 ARGB 透明洞的 alpha=0 会让下面的黑色 alpha 阴影透出来，合成后约 20% 黑。
-- **规则**：外发光/阴影只允许画在图片矩形之外的留白区域（`outer_shadow_clips` 四块裁剪）；绝不能整窗铺黑色 alpha 再指望图片覆盖。透明 PNG 的任何透明/半透明像素都会暴露这类底噪。验证方式：透明洞中心像素与同一位置关掉贴图后的桌面截图逐像素比较，RGB 必须一致。
+- **现象**：Ubuntu/XWayland 的贴图切到「空白区域：透明 + 鼠标穿透」后，洞内能看到
+  桌面但整体发黑；Windows 的 `SetWindowRgn` 与 UOS 的 XShape 不透明细边路径看起来正常。
+- **根因**：`PinApp::paint` 的 6 层外发光阴影用 `rect.shrink(inset)` 画在整窗上
+  （最外层 inset=0，直接覆盖图片区域）；不透明图片盖住了它，但 ARGB 透明洞的 alpha=0
+  会让下面的黑色 alpha 阴影透出来，合成后约 20% 黑。
+- **规则**：外发光/阴影只允许画在图片矩形之外的留白区域（`outer_shadow_clips` 四块裁剪）；
+  绝不能整窗铺黑色 alpha 再指望图片覆盖。透明 PNG 的任何透明/半透明像素都会暴露这类底噪。
+  验证方式：透明洞中心像素与同一位置关掉贴图后的桌面截图逐像素比较，RGB 必须一致。

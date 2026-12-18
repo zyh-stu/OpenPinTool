@@ -112,7 +112,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | `logging.rs` / `notify.rs` | `--debug` 日志落盘与本地时间；Windows Toast / `notify-send` |
 | `snip_control.rs` | Windows 截图进程控制通道：按 pid 命名的本地自动复位事件（raise / pin） |
 | `open_path.rs` | 跨平台打开文件/目录（xdg-open / open / cmd start） |
-| `config.rs` / `fsutil.rs` / `clipboard.rs` / `font.rs` | 配置（含带告警加载）、原子写、剪贴板、系统中文字体探测 |
+| `config.rs` / `fsutil.rs` / `clipboard.rs` / `font.rs` | 配置（含带告警加载）、原子写、剪贴板（Linux 写入交给长命持有子进程，避免短命进程退出即丢失）、系统中文字体探测 |
 
 ### 3.3 关键数据流
 
@@ -459,7 +459,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 
 | 输出 | 逻辑 |
 | --- | --- |
-| 剪贴板 | `arboard` 写入 RGBA |
+| 剪贴板 | `arboard` 写入 RGBA；Linux 上剪贴板内容由进程持有，写入时启动 `__clipboard-image` / `__clipboard-text` 子进程代持并应答 X11/Wayland 请求，直到被新内容覆盖；Windows/macOS 直接写入系统剪贴板 |
 | Quick Save | `~/图片/PinTool/PinTool_时间戳.png`（本地时区） |
 | 贴图 | 写临时原图（`.pinraw`），spawn `__pin`，并**同时复制剪贴板**；长图高于屏幕时初始缩放适配屏高（最低 10%），普通截图 1:1 |
 | 默认动作 | 回车使用配置默认输出；工具栏/快捷键是显式动作，覆盖本次输出 |

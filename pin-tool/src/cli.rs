@@ -171,6 +171,12 @@ pub(crate) enum Command {
     /// 内部命令：守护进程预启动的截图 worker（阻塞在 stdin 等待 `go`）。
     #[command(name = "__snip-worker", hide = true)]
     InternalSnipWorker,
+    /// 内部命令（Linux）：长命持有图片剪贴板，直到被新内容覆盖。
+    #[command(name = "__clipboard-image", hide = true)]
+    InternalClipboardImage,
+    /// 内部命令（Linux）：长命持有文本剪贴板，直到被新内容覆盖。
+    #[command(name = "__clipboard-text", hide = true)]
+    InternalClipboardText,
     #[command(name = "__pin", hide = true)]
     InternalPin {
         #[arg(long)]

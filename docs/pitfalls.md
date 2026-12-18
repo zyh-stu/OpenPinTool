@@ -1094,3 +1094,17 @@
 - **规则**：外发光/阴影只允许画在图片矩形之外的留白区域（`outer_shadow_clips` 四块裁剪）；
   绝不能整窗铺黑色 alpha 再指望图片覆盖。透明 PNG 的任何透明/半透明像素都会暴露这类底噪。
   验证方式：透明洞中心像素与同一位置关掉贴图后的桌面截图逐像素比较，RGB 必须一致。
+
+### 11.56 Linux 剪贴板内容会随写入进程退出而消失
+
+- **现象**：Ubuntu/GNOME Wayland 上圈选后按 `Ctrl+C`，截图窗口正常关闭，但 WezTerm
+  `Alt+Shift+V` 调用 `wl-paste --list-types` 得到 `CLIPBOARD_NO_IMAGE`，剪贴板为空。
+- **根因**：Linux 的 X11/Wayland 剪贴板不是系统数据库，而是由拥有者进程按请求提供数据。
+  `clipboard::set_image` 原来创建 `arboard::Clipboard` 写完立即 drop，X11 路径会销毁
+  selection owner 窗口；同时 `snip` 进程收尾后立刻退出，后台服务线程也随之消失。Windows
+  由系统持久保存剪贴板，所以同一份代码在 Windows 正常，只有 Linux 两端（X11/Wayland）坏。
+- **规则**：Linux 写剪贴板必须保证有一个长命进程继续应答，直到 selection 被其它程序覆盖。
+  本项目通过隐藏子命令 `__clipboard-image` / `__clipboard-text` 代持：先非阻塞写入确认成功，
+  通知父进程后再 `wait()` 服务请求；父进程只等“已就绪”就返回，并起轻量线程回收子进程。
+  不要用“写完立刻退出”的短命进程直接拥有 Linux 剪贴板，也不要因为 `set_image` 返回 `Ok`
+  就认为别的程序已经能读到。

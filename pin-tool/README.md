@@ -20,7 +20,7 @@
 | 显示/隐藏贴图 | `show-images` / `hide-images` / `toggle-images` 控制全部贴图，不消耗关闭恢复名额 |
 | 输出 | 复制到剪贴板、Quick Save（PNG）、贴图到屏幕 |
 | 贴图窗口 | 无边框、不占 Dock、始终置顶（Wayland 会话默认走 XWayland；无 XWayland 时回退原生 Wayland，失去置顶）；按图片原始像素 1:1 显示；**滚轮缩放 10%–800%**；四周为向外扩散的柔和阴影 + 很淡的白色高光；拖拽移动（关闭后按拖动位置恢复）、`Ctrl+C` 复制、`Ctrl+S` 保存、`Esc`/双击关闭（可恢复）、`Shift+Esc` 销毁 |
-| 剪贴板贴图 | 剪贴板是图片则直接贴图；是文字则渲染成图片再贴（`paste --plain "文本"` 可显式指定）；没有显式内容时先恢复关闭的贴图；Linux 同时支持 X11 与 Wayland data-control |
+| 剪贴板贴图 | 剪贴板是图片则直接贴图；是文字则渲染成图片再贴（`paste --plain "文本"` 可显式指定）；没有显式内容时先恢复关闭的贴图；Linux 同时支持 X11 与 Wayland data-control，复制后由后台进程持有直到被新内容覆盖 |
 | 配置 | `~/.config/pin-tool/config.json`（默认输出、Quick Save/历史目录、历史回放是否循环、贴图后端、关闭恢复上限、开机自启、截图/贴图热键、热键后端、OCR 接口/Key/模型与自动复制） |
 | 首选项 | 托盘「首选项…」或 `pin-tool preferences` 打开中文 GUI：字段就地校验、`~` 展开、保存前确认；开机自启点击即时生效；截图/贴图热键可改绑并显示实际生效值；可选择全局热键后端；OCR 分组配置智谱 API Key |
 | 命令行 | `snip` / `paste` / `pin` / `capture` / `monitors` / `config` / `preferences` / `ocr` / `history` / `show-images` / `hide-images` / `toggle-images` / `trigger` / `daemon`（无子命令时默认 daemon），参数见各子命令 `--help`（`ocr` 为扩展） |

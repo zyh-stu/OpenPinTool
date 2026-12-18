@@ -123,6 +123,8 @@ fn run() -> Result<()> {
         }
         Command::InternalOcrView { file, ephemeral } => ocr::view::run(file, ephemeral),
         Command::InternalSnipWorker => commands::snip::run_worker(),
+        Command::InternalClipboardImage => clipboard::serve_image_owner(),
+        Command::InternalClipboardText => clipboard::serve_text_owner(),
         Command::InternalPin {
             file,
             x,

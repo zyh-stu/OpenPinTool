@@ -5,6 +5,14 @@
 
 ## [未发布]
 
+## [1.0.1] - 2026-12-19
+
+### 修复
+
+- **Linux 剪贴板**：`Ctrl+C` / 贴图复制的内容不再随截图进程退出而消失；由后台持有进程继续提供图片/文本，WezTerm 的 `Alt+Shift+V` 等外部程序可正常读取图片剪贴板。
+
+> 验证范围：Ubuntu（GNOME Wayland/XWayland）自动检查 638 passed，实机 `Ctrl+C` 后 WezTerm 保存脚本成功生成 PNG；UOS 20、Windows 11、Windows 10 已安装 1.0.1 并确认版本、进程、F1/F3 热键与启动日志，UOS/Windows 交互未回归。
+
 ## [1.0.0] - 2026-12-19
 
 ### 变更

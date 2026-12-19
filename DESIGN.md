@@ -2,7 +2,7 @@
 
 > 目标：用 Rust 实现「截图 → 标注 → 复制/保存/贴图」的完整工作流，
 > 交互契约与平台取舍见本文；平台能力不足处显式记录取舍。
-> 使用说明见 [pin-tool/README.md](pin-tool/README.md)。
+> 使用说明见 [README.md](README.md)。
 
 ## 1. 项目定位
 

@@ -5,7 +5,7 @@
 - **Ubuntu 26.04.1 LTS 版**：在 Ubuntu 26.04.1 LTS（GNOME Wayland）上开发，代码和平台取舍见 [`DESIGN.md`](../DESIGN.md)。
 - **Windows 版**：2026-10 起在 Windows 上开发，目标对齐 Windows 原生 Win32 行为。
 
-构建命令、依赖和打包方式见 [`pin-tool/README.md`](../pin-tool/README.md)；平台改动约束见 [`AGENTS.md`](../AGENTS.md)，Ubuntu 发布回归见 [`linux-verification.md`](linux-verification.md)。
+构建命令、依赖和打包方式见 [`README.md`](../README.md)；平台改动约束见 [`AGENTS.md`](../AGENTS.md)，Ubuntu 发布回归见 [`linux-verification.md`](linux-verification.md)。
 
 ## 1. 工具链基线
 

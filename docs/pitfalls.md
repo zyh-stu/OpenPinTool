@@ -1110,16 +1110,17 @@
   就认为别的程序已经能读到。
 
 
-### 11.57 Windows 并发删除同一关闭记录时可能两边都报成功
+### 11.57 Windows 并发删除/重命名同一关闭记录时可能两边都报成功
 
 - **现象**：Windows CI 的 `pin::state::tests::concurrent_takers_restore_a_record_only_once`
   偶发 `left: 2, right: 1`；两个并发 F3 进程会把同一条关闭记录恢复成两张贴图。
 - **根因**：关闭栈用 `std::fs::remove_file(record_path).is_ok()` 做唯一仲裁。POSIX 上
-  第二次删除必然 `NotFound`，但 Windows 上两个并发删除可能都返回成功（删除挂起期间
-  的返回值不可靠），两个调用者都以为自己抢到了记录。
-- **规则**：跨平台的文件仲裁不要依赖 `remove_file` 的返回值；用同目录 `rename` 到唯一
-  认领名作为抢占（POSIX 与 Windows 都只有一个调用者能移走源文件），认领后再删除墓碑。
-  读取关闭栈时只接受 `.json`，避免并发读到 `.claim-*` 墓碑；该规则同时覆盖单测与生产路径。
+  第二次删除必然 `NotFound`，但 Windows 上两个并发删除可能都返回成功；改成同目录
+  `rename` 到唯一名字后 CI 仍然复现（两个 MoveFileEx 也可能都报成功），说明依赖
+  Windows 文件删除/重命名返回值做互斥本身不可靠。
+- **规则**：跨平台的文件仲裁不要依赖 `remove_file`/`rename` 的返回值。关闭栈用同目录
+  固定的 `.claim.lock` 文件加 `fs2` 排他锁，拿到锁后再确认并删除记录（进程崩溃时由
+  操作系统释放锁，不留死锁）；`load_closed` 只读取 `.json`，忽略锁文件与临时文件。
 
 ### 11.58 Windows 短路径/符号链接会让 keep 集合与扫描路径失配
 

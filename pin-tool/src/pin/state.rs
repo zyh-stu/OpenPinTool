@@ -332,7 +332,7 @@ fn trim_closed_records(mut records: Vec<(PathBuf, ClosedPin)>, max: usize) {
 /// 连按两次 F3 会并发两个进程，它们看到的是同一条记录。旧实现先 `remove_file`
 /// 再 `is_file()`，两个进程都能通过检查 → 同一张图恢复成两个贴图、共享一个
 /// 临时文件；销毁其中一个会删掉文件，另一个变成破图（DMN-10）。
-/// 认领通过 rename 到唯一名字完成：谁移走源记录，记录就归谁，失败者直接跳过
+/// 认领通过目录级文件锁串行化：拿到锁后再确认并删除记录，失败者直接跳过
 /// （可能已被另一个进程拿走，也可能是权限问题——两种情况都不该再恢复）。
 fn take_closed_at(root: &Path) -> Option<ClosedPin> {
     let mut records = load_closed(&root.join("closed"));
@@ -353,26 +353,33 @@ fn take_closed_at(root: &Path) -> Option<ClosedPin> {
     None
 }
 
-/// 关闭记录的仲裁：只有成功把记录文件 rename 走的调用者才有权恢复它。
+/// 关闭记录的仲裁：只有拿到目录级认领锁并成功删除记录的调用者才有权恢复它。
 ///
 /// 单独成函数是为了让这条规则可以被单测直接覆盖（第二次调用必然失败），
-/// 而不是只能靠时序去碰并发。不能用 `remove_file` 的返回值仲裁：Windows 上
-/// 两个线程并发删除同一个文件时可能都返回成功，导致同一条记录被恢复两次；
-/// rename 在 POSIX 与 Windows 上都只允许一个调用者移走源文件。
+/// 而不是只能靠时序去碰并发。不能用 `remove_file`/`rename` 的返回值仲裁：
+/// Windows 上两个线程并发删除或重命名同一个文件时可能都返回成功（CI 实测），
+/// 导致同一条记录被恢复两次。稳定锁文件用 fs2 排他锁串行化，进程崩溃时锁由
+/// 操作系统自动释放，不会留下死锁；锁文件固定 `.claim.lock` 不会被 `load_closed` 读取。
 fn claim_closed_record(record_path: &Path) -> bool {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static CLAIM_SEQ: AtomicU64 = AtomicU64::new(0);
+    use fs2::FileExt as _;
 
-    let seq = CLAIM_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut claimed = record_path.as_os_str().to_os_string();
-    claimed.push(format!(".claim-{}-{seq}", std::process::id()));
-    let claimed = PathBuf::from(claimed);
-    if std::fs::rename(record_path, &claimed).is_err() {
+    let parent = record_path.parent().unwrap_or_else(|| Path::new("."));
+    let lock_path = parent.join(".claim.lock");
+    let Ok(lock) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+    else {
+        return false;
+    };
+    if lock.lock_exclusive().is_err() {
         return false;
     }
-    // 墓碑名不是 `.json`，load_closed 会忽略；尽快删掉避免崩溃后残留。
-    let _ = std::fs::remove_file(&claimed);
-    true
+    let claimed = std::fs::remove_file(record_path).is_ok();
+    let _ = fs2::FileExt::unlock(&lock);
+    claimed
 }
 
 /// 清空关闭栈：删记录，并删除 ephemeral 临时图（用户文件不动）。
@@ -400,7 +407,7 @@ fn remove_closed_for_file_at(root: &Path, file: &Path) {
     let target = crate::pin::spec::normalize_path(file);
     for (path, record) in load_closed(&root.join("closed")) {
         if record.spec.file == target {
-            let _ = std::fs::remove_file(path);
+            let _ = claim_closed_record(&path);
         }
     }
 }
@@ -622,7 +629,7 @@ mod tests {
     }
 
     /// DMN-10：两个进程同时取同一条记录，只能有一个恢复成功。
-    /// rename 抢占是唯一仲裁；否则同一张图会变成两个贴图、
+    /// 目录锁内确认并删除是唯一仲裁；否则同一张图会变成两个贴图、
     /// 共享一个临时文件，销毁其中一个就把另一个打成破图。
     #[test]
     fn concurrent_takers_restore_a_record_only_once() {
@@ -666,12 +673,13 @@ mod tests {
     }
 
     #[test]
-    fn load_closed_ignores_claim_tombstones() {
+    fn load_closed_ignores_non_json_entries() {
         let dir = tempfile::tempdir().unwrap();
         let closed_dir = dir.path().join("closed");
         std::fs::create_dir_all(&closed_dir).unwrap();
+        std::fs::write(closed_dir.join(".claim.lock"), b"").unwrap();
         write_json(
-            &closed_dir.join("1-1.json.claim-1-0"),
+            &closed_dir.join("1-1.json.tmp"),
             &closed("pin.png", 1, true),
         )
         .unwrap();

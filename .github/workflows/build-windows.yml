@@ -116,7 +116,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          # 两个打包 workflow 可能同时为同一个 tag 建 release：
+          # 三个打包 workflow 可能同时为同一个 tag 建 release：
           # 已存在就复用，创建冲突则忽略，随后上传自己的产物。
           gh release view "$tag" >/dev/null 2>&1 \
             || gh release create "$tag" --title "$tag" --generate-notes \

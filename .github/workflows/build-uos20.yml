@@ -144,6 +144,8 @@ jobs:
       - name: 发布到 GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
+          # release job 不 checkout 仓库，gh 没有 .git 上下文，必须显式指定仓库。
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"

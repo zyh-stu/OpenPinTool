@@ -6,6 +6,7 @@ name: build-ubuntu
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths:
       - 'pin-tool/**'
       - '.github/workflows/build-ubuntu.yml'
@@ -35,7 +36,7 @@ jobs:
       run:
         working-directory: pin-tool
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 安装 Linux 构建依赖
         run: |
@@ -74,10 +75,47 @@ jobs:
           ./target/release/pin-tool --version
           ./target/release/pin-tool --help > /dev/null
 
-      - name: 上传 Ubuntu 二进制
-        uses: actions/upload-artifact@v4
+      - name: 打 Ubuntu 发布包
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          mkdir -p dist
+          tar -C target/release -czf "dist/pin-tool-${version}-ubuntu-x86_64.tar.gz" pin-tool
+
+      - name: 上传 Ubuntu 发布包
+        uses: actions/upload-artifact@v7
         with:
           name: pin-tool-ubuntu-x86_64
-          path: pin-tool/target/release/pin-tool
-          retention-days: 7
+          path: pin-tool/dist/pin-tool-*-ubuntu-x86_64.tar.gz
+          retention-days: 14
           if-no-files-found: error
+
+  release:
+    # 只有推 v* 标签才发布；main/PR 的构建结果留在 Actions artifacts。
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pin-tool-ubuntu-x86_64
+          path: dist
+
+      - name: 发布到 GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          # 三个打包 workflow 可能同时为同一个 tag 建 release：
+          # 已存在就复用，创建冲突则忽略，随后上传自己的产物。
+          gh release view "$tag" >/dev/null 2>&1 \
+            || gh release create "$tag" --title "$tag" --generate-notes \
+            || true
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            if gh release upload "$tag" dist/*.tar.gz --clobber; then ok=1; break; fi
+            sleep 5
+          done
+          [ "$ok" = 1 ]

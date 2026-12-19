@@ -1108,3 +1108,26 @@
   通知父进程后再 `wait()` 服务请求；父进程只等“已就绪”就返回，并起轻量线程回收子进程。
   不要用“写完立刻退出”的短命进程直接拥有 Linux 剪贴板，也不要因为 `set_image` 返回 `Ok`
   就认为别的程序已经能读到。
+
+
+### 11.57 Windows 并发删除同一关闭记录时可能两边都报成功
+
+- **现象**：Windows CI 的 `pin::state::tests::concurrent_takers_restore_a_record_only_once`
+  偶发 `left: 2, right: 1`；两个并发 F3 进程会把同一条关闭记录恢复成两张贴图。
+- **根因**：关闭栈用 `std::fs::remove_file(record_path).is_ok()` 做唯一仲裁。POSIX 上
+  第二次删除必然 `NotFound`，但 Windows 上两个并发删除可能都返回成功（删除挂起期间
+  的返回值不可靠），两个调用者都以为自己抢到了记录。
+- **规则**：跨平台的文件仲裁不要依赖 `remove_file` 的返回值；用同目录 `rename` 到唯一
+  认领名作为抢占（POSIX 与 Windows 都只有一个调用者能移走源文件），认领后再删除墓碑。
+  读取关闭栈时只接受 `.json`，避免并发读到 `.claim-*` 墓碑；该规则同时覆盖单测与生产路径。
+
+### 11.58 Windows 短路径/符号链接会让 keep 集合与扫描路径失配
+
+- **现象**：Windows CI 的 `fsutil::tests::cleanup_removes_only_unreferenced_temp_pins`
+  偶发把仍被引用的 `pin-2-100.png` 删掉（`正在使用的贴图不能被删`）；Linux 上目录经
+  符号链接传入时同样会误删。
+- **根因**：`cleanup_temp_images` 用 `canonicalize` 解析了扫描目录与条目，却只对 `keep`
+  做 `normalize_path`。`keep` 里的 8.3 短路径（如 `C:\Users\RUNNER~1\...`）或符号链接
+  写法与 canonicalize 展开后的真实路径不相等，于是被当成孤儿回收。
+- **规则**：集合两侧必须用同一口径解析：`keep` 的每一项先 normalize，再 `canonicalize`
+  一次并 normalize，两种写法都放进解析后的集合；不要假设调用方传入的已经是真实路径。

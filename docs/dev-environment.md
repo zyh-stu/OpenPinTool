@@ -51,6 +51,7 @@ Ubuntu 端是已有开发环境，直接使用仓库内配置即可：
 | `build-uos20.yml` | `debian:10-slim` 容器 | glibc 2.28 构建、单测、GLIBC/动态库断言、绿色包 |
 
 - CI 只覆盖自动检查与打包；交互回归（截图、贴图、热键、托盘、portal）仍必须在对应实机完成，见第 2 节与 [`linux-verification.md`](linux-verification.md)。
-- 推 `v*` 标签时，`build-windows` 与 `build-uos20` 会把打包产物发布到 GitHub Releases；`main`/PR 只保留 Actions artifacts。
+- 推 `v*` 标签时，`build-windows`、`build-uos20` 与 `build-ubuntu` 会把各自的发布包（zip / tar.gz）发布到 GitHub Releases；`main`/PR 只保留 Actions artifacts。
+- 三个 workflow 使用 Node.js 24 版本的官方 actions（checkout v7、upload-artifact v7、download-artifact v8、cache v6），避免 GitHub runner 的 Node.js 20 弃用警告。
 - CI 的任务副本会把 `.cargo/config.toml` 的 `rsproxy.cn` 源替换临时删掉、改用官方 crates.io（境外 runner 访问国内镜像不稳定），本地开发配置不变。
 - 公开仓库的 GitHub-hosted runner 不计费；只有私有仓库才按额度计费（Windows runner 单价高于 Linux）。

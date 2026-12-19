@@ -363,32 +363,45 @@ pub fn load_pin_image(path: &Path) -> Result<RgbaImage> {
 /// 或截图进程中途退出都会留下文件。这里只清理「未被注册表/关闭栈引用」且
 /// 超过保留期的文件，绝不碰正在显示的贴图。
 pub fn cleanup_temp_images(dir: &Path, keep: &HashSet<PathBuf>, ttl: Duration) {
+    use crate::pin::spec::normalize_path;
+
     // 注册表/关闭栈里的路径经过 canonicalize，而 read_dir 返回的是目录参数的
     // 原始形态；XDG_CACHE_HOME 或 HOME 含符号链接时两者永远不相等，超过 TTL 后
-    // 会把仍被贴图引用的临时图当孤儿删掉。目录与条目都按解析后的路径比较。
+    // 会把仍被贴图引用的临时图当孤儿删掉。目录、条目与 keep 都按解析后的路径比较。
     let Ok(dir) = std::fs::canonicalize(dir) else {
         return;
     };
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
+    // keep 自身也要 canonicalize：Windows 的 8.3 短路径（如 RUNNER~1）与
+    // canonicalize 展开后的长路径、以及目录符号链接，只有解析后才是同一个文件。
+    // 否则被引用的临时图会被误判成孤儿删掉。
+    let mut keep_resolved = HashSet::with_capacity(keep.len() * 2);
+    for path in keep {
+        let normalized = normalize_path(path);
+        if let Ok(canonical) = std::fs::canonicalize(&normalized) {
+            keep_resolved.insert(normalize_path(&canonical));
+        }
+        keep_resolved.insert(normalized);
+    }
     let now = std::time::SystemTime::now();
     for entry in entries.flatten() {
-        let path = entry.path();
-        let is_temp_pin = path
+        let entry_path = entry.path();
+        let is_temp_pin = entry_path
             .file_name()
             .and_then(|name| name.to_str())
             .map(|name| {
                 name.starts_with("pin-") && (name.ends_with(".png") || name.ends_with(".pinraw"))
             })
             .unwrap_or(false);
-        let comparable = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let comparable = std::fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
         // Windows 上目录 canonicalize 后是 `\\?\C:\...`，`read_dir` 条目继承该
         // 前缀；而 `keep` 里的路径已经 normalize_path 成普通 `C:\...`。两侧都
         // 归一化后再比较，否则仍被关闭栈/注册表引用的临时图会被当孤儿删掉。
-        let path = crate::pin::spec::normalize_path(&path);
-        let comparable = crate::pin::spec::normalize_path(&comparable);
-        if !is_temp_pin || keep.contains(&path) || keep.contains(&comparable) {
+        let path = normalize_path(&entry_path);
+        let comparable = normalize_path(&comparable);
+        if !is_temp_pin || keep_resolved.contains(&path) || keep_resolved.contains(&comparable) {
             continue;
         }
         let expired = entry
@@ -733,5 +746,24 @@ mod tests {
         assert!(!orphan.exists(), "无人引用的临时图必须回收");
         assert!(referenced.exists(), "正在使用的贴图不能被删");
         assert!(unrelated.exists(), "只清理 pin-*.png");
+    }
+
+    /// keep 里是目录符号链接/短路径写法时，也必须解析到与扫描条目相同的真实路径，
+    /// 否则仍被引用的临时图会被误删。
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_resolves_keep_paths_through_directory_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let referenced = real.join("pin-2-100.png");
+        std::fs::write(&referenced, b"x").unwrap();
+
+        let keep: HashSet<PathBuf> = [alias.join("pin-2-100.png")].into_iter().collect();
+        cleanup_temp_images(&real, &keep, Duration::ZERO);
+
+        assert!(referenced.exists(), "通过符号链接引用的临时图不能被当孤儿删掉");
     }
 }

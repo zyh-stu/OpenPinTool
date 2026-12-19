@@ -291,6 +291,11 @@ fn load_closed(dir: &Path) -> Vec<(PathBuf, ClosedPin)> {
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
+            // 认领时记录会被 rename 成 `.claim-*` 墓碑名；只读取正式 `.json` 记录，
+            // 否则并发读取者可能把正在被认领的记录当成第二条可用记录。
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                return None;
+            }
             let mut record =
                 serde_json::from_str::<ClosedPin>(&std::fs::read_to_string(&path).ok()?).ok()?;
             record.spec.file = crate::pin::spec::normalize_path(&record.spec.file);
@@ -327,7 +332,7 @@ fn trim_closed_records(mut records: Vec<(PathBuf, ClosedPin)>, max: usize) {
 /// 连按两次 F3 会并发两个进程，它们看到的是同一条记录。旧实现先 `remove_file`
 /// 再 `is_file()`，两个进程都能通过检查 → 同一张图恢复成两个贴图、共享一个
 /// 临时文件；销毁其中一个会删掉文件，另一个变成破图（DMN-10）。
-/// `remove_file` 是原子的：谁删成功，记录就归谁，失败者直接跳过这条记录
+/// 认领通过 rename 到唯一名字完成：谁移走源记录，记录就归谁，失败者直接跳过
 /// （可能已被另一个进程拿走，也可能是权限问题——两种情况都不该再恢复）。
 fn take_closed_at(root: &Path) -> Option<ClosedPin> {
     let mut records = load_closed(&root.join("closed"));
@@ -348,12 +353,26 @@ fn take_closed_at(root: &Path) -> Option<ClosedPin> {
     None
 }
 
-/// 关闭记录的仲裁：只有删除记录文件成功的调用者才有权恢复它。
+/// 关闭记录的仲裁：只有成功把记录文件 rename 走的调用者才有权恢复它。
 ///
 /// 单独成函数是为了让这条规则可以被单测直接覆盖（第二次调用必然失败），
-/// 而不是只能靠时序去碰并发。
+/// 而不是只能靠时序去碰并发。不能用 `remove_file` 的返回值仲裁：Windows 上
+/// 两个线程并发删除同一个文件时可能都返回成功，导致同一条记录被恢复两次；
+/// rename 在 POSIX 与 Windows 上都只允许一个调用者移走源文件。
 fn claim_closed_record(record_path: &Path) -> bool {
-    std::fs::remove_file(record_path).is_ok()
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CLAIM_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let seq = CLAIM_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut claimed = record_path.as_os_str().to_os_string();
+    claimed.push(format!(".claim-{}-{seq}", std::process::id()));
+    let claimed = PathBuf::from(claimed);
+    if std::fs::rename(record_path, &claimed).is_err() {
+        return false;
+    }
+    // 墓碑名不是 `.json`，load_closed 会忽略；尽快删掉避免崩溃后残留。
+    let _ = std::fs::remove_file(&claimed);
+    true
 }
 
 /// 清空关闭栈：删记录，并删除 ephemeral 临时图（用户文件不动）。
@@ -603,7 +622,7 @@ mod tests {
     }
 
     /// DMN-10：两个进程同时取同一条记录，只能有一个恢复成功。
-    /// `remove_file` 的返回值是唯一仲裁；否则同一张图会变成两个贴图、
+    /// rename 抢占是唯一仲裁；否则同一张图会变成两个贴图、
     /// 共享一个临时文件，销毁其中一个就把另一个打成破图。
     #[test]
     fn concurrent_takers_restore_a_record_only_once() {
@@ -644,6 +663,19 @@ mod tests {
             !claim_closed_record(&record),
             "记录已经不存在，不能再抢一次"
         );
+    }
+
+    #[test]
+    fn load_closed_ignores_claim_tombstones() {
+        let dir = tempfile::tempdir().unwrap();
+        let closed_dir = dir.path().join("closed");
+        std::fs::create_dir_all(&closed_dir).unwrap();
+        write_json(
+            &closed_dir.join("1-1.json.claim-1-0"),
+            &closed("pin.png", 1, true),
+        )
+        .unwrap();
+        assert!(load_closed(&closed_dir).is_empty());
     }
 
     /// CFG-16：`max_closed_images == 0` 时清空旧记录，只删 ephemeral 临时图，

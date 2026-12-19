@@ -58,7 +58,7 @@ jobs:
             libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libdbus-1-dev \
             libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 安装 Rust（rustup，minimal profile）
         working-directory: .
@@ -67,7 +67,7 @@ jobs:
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
 
       - name: 缓存 cargo 注册表与 target
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /github/home/.cargo/registry
@@ -95,6 +95,8 @@ jobs:
         run: cargo test --release --locked --no-default-features
 
       - name: 校验 ABI 基线（GLIBC ≤ 2.28、无 libpipewire）
+        # debian:10-slim 容器默认 shell 是 dash，`set -o pipefail` 只有 bash 支持。
+        shell: bash
         run: |
           set -euo pipefail
           max=$(readelf --version-info target/release/pin-tool \
@@ -119,7 +121,7 @@ jobs:
         run: BIN=target/release/pin-tool packaging/package-linux.sh
 
       - name: 上传 UOS 兼容包
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pin-tool-uos20-x86_64
           path: pin-tool/dist/*.tar.gz
@@ -134,7 +136,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: pin-tool-uos20-x86_64
           path: dist

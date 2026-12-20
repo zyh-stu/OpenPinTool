@@ -1132,3 +1132,20 @@
   写法与 canonicalize 展开后的真实路径不相等，于是被当成孤儿回收。
 - **规则**：集合两侧必须用同一口径解析：`keep` 的每一项先 normalize，再 `canonicalize`
   一次并 normalize，两种写法都放进解析后的集合；不要假设调用方传入的已经是真实路径。
+
+### 11.59 滚动截图用 `GetDC(NULL)` 在云桌面只能抓到静态旧画面
+
+- **现象**（2026-12-20，内网 Win10 云桌面）：滚动截图时屏幕上的页面正常滚动，但采样
+  日志每帧都是 `scroll: unchanged frame=N diff=0.000 threshold=1.000`，
+  `scroll: frame=N no-match/unchanged added=0 ...`；按 F3 结束后
+  `scroll: finish frames=49 appended=0 stop=User`，又回到最初选区并提示未检测到有效滚动。
+  同一会话里初始 F1 截图（`capture: backend=xcap`）却能看到完整实时内容。
+- **根因**：抓选区的新 GDI 快路径用了 `GetDC(NULL)` 屏幕 DC。云桌面/远程会话的屏幕 DC
+  上可能只有静态合成桌面（壁纸或滚动前的旧帧），窗口内容更新由 DWM 的重定向合成路径
+  提供；`BitBlt`/`GetDIBits` 都成功，所以没有回退整屏，也不会报错。xcap 的整屏抓取
+  （`GetWindowDC(GetDesktopWindow())`）走的是同一条桌面窗口合成路径，能读到实时内容。
+  与 §8.5 的现象同源：`GetDC(NULL)` 拿不到窗口内容，不要把它当成通用抓屏路径。
+- **规则**：Windows 区域/整屏抓屏的源 DC 一律用 `GetWindowDC(GetDesktopWindow())`，
+  不要用 `GetDC(NULL)`；`ReleaseDC` 也要配对传桌面窗口句柄。排查滚动「未检测到滚动」时，
+  先看 `diff` 是否恒为 0.000 且捕获耗时正常（这是抓到静态图的特征，不是用户没滚）；
+  改抓屏源后要在云桌面实机重测滚动采样。

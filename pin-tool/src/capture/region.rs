@@ -4,6 +4,9 @@
 //! 抓取快一个数量级）；其他平台退回 `capture_all` 再裁剪。
 //!
 //! GDI 路径**不带** `CAPTUREBLT`，因此滚动 HUD 这类分层窗口不会进入结果。
+//!
+//! 源 DC 必须取桌面窗口 DC（同 xcap 初始截图），不能取 `GetDC(NULL)` 屏幕 DC：
+//! 云桌面/远程会话的屏幕 DC 可能只有静态合成桌面，抓不到窗口内容更新。
 
 use anyhow::{bail, Result};
 use image::{imageops, RgbaImage};
@@ -145,31 +148,38 @@ fn gdi_read_complete(copied: i32, lines: i32, height: u32) -> bool {
     copied != 0 && lines == height as i32
 }
 
-/// Windows：`GetDC(NULL)` + `BitBlt` 到内存位图，再 `GetDIBits` 取 BGRA。
+/// Windows：`GetWindowDC(GetDesktopWindow())` + `BitBlt` 到内存位图，再 `GetDIBits` 取 BGRA。
+///
+/// 不能用 `GetDC(NULL)`（屏幕 DC）：云桌面/远程会话里屏幕 DC 读到的可能是合成的静态
+/// 桌面（只有壁纸或滚动开始前的旧帧），`BitBlt` 每帧都成功却永远返回同一张图，滚动
+/// 采样全部记成「无变化」，结束时就退回原选区。桌面窗口 DC 与 xcap 初始截图走同一条
+/// 重定向合成路径，能看到窗口内容（GPU/GL 渲染的窗口也一样），并且仍然只拷贝选区。
 ///
 /// 所有 GDI 对象都在返回前释放；失败路径也保证释放，避免句柄泄漏。
 #[cfg(windows)]
 fn windows_region(x: i32, y: i32, width: u32, height: u32) -> Result<RgbaImage> {
     use windows_sys::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits,
+        GetWindowDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
         SRCCOPY,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 
     unsafe {
-        let screen = GetDC(std::ptr::null_mut());
+        let desktop = GetDesktopWindow();
+        let screen = GetWindowDC(desktop);
         if screen.is_null() {
-            bail!("无法获取屏幕 DC");
+            bail!("无法获取桌面窗口 DC");
         }
         let memory = CreateCompatibleDC(screen);
         if memory.is_null() {
-            ReleaseDC(std::ptr::null_mut(), screen);
+            ReleaseDC(desktop, screen);
             bail!("无法创建内存 DC");
         }
         let bitmap = CreateCompatibleBitmap(screen, width as i32, height as i32);
         if bitmap.is_null() {
             DeleteDC(memory);
-            ReleaseDC(std::ptr::null_mut(), screen);
+            ReleaseDC(desktop, screen);
             bail!("无法创建兼容位图");
         }
         let old = SelectObject(memory, bitmap);
@@ -177,7 +187,7 @@ fn windows_region(x: i32, y: i32, width: u32, height: u32) -> Result<RgbaImage> 
             // 没选进去就不能 BitBlt/绘制；直接失败，交给上层回退整屏。
             DeleteObject(bitmap);
             DeleteDC(memory);
-            ReleaseDC(std::ptr::null_mut(), screen);
+            ReleaseDC(desktop, screen);
             bail!("无法把位图选入内存 DC");
         }
 
@@ -226,7 +236,7 @@ fn windows_region(x: i32, y: i32, width: u32, height: u32) -> Result<RgbaImage> 
         // 成功与失败路径都要释放这三个 GDI 对象；bitmap 已从 DC 中退出，可以直接删。
         DeleteObject(bitmap);
         DeleteDC(memory);
-        ReleaseDC(std::ptr::null_mut(), screen);
+        ReleaseDC(desktop, screen);
 
         if !gdi_read_complete(copied, lines, height) {
             // 部分驱动会返回成功但只填了若干扫描线；其余像素仍是未初始化内容，

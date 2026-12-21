@@ -1,4 +1,5 @@
 纯Vibe Coding，图一乐
+专业的还得是 snipaste/pixpin/snow shot/等
 
 # pin-tool
 

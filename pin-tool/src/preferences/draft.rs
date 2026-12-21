@@ -112,6 +112,7 @@ pub enum Field {
     MaxClosedImages,
     SnipHotkey,
     PasteHotkey,
+    QuickSavePathHotkey,
     HotkeyBackend,
     OcrBaseUrl,
     OcrModel,
@@ -190,6 +191,8 @@ pub struct Values {
     pub max_closed_images: String,
     pub snip_hotkey: String,
     pub paste_hotkey: String,
+    /// 截图界面内「快速保存并复制路径」快捷键（不是全局热键）。
+    pub quick_save_path_hotkey: String,
     pub hotkey_backend: String,
     /// OCR 接口配置：Key / 地址 / 模型；空 Key 表示未启用。
     pub ocr_api_key: String,
@@ -226,6 +229,7 @@ impl Values {
             max_closed_images: config.max_closed_images.to_string(),
             snip_hotkey: config.snip_hotkey.clone(),
             paste_hotkey: config.paste_hotkey.clone(),
+            quick_save_path_hotkey: config.quick_save_path_hotkey.clone(),
             hotkey_backend: config.hotkey_backend.clone(),
             ocr_api_key: config.ocr_api_key.clone(),
             ocr_base_url: config.ocr_base_url.clone(),
@@ -288,6 +292,7 @@ impl Draft {
             // 让配置文件里的值只有一种写法，daemon 与界面比较时不会误判为“变了”。
             snip_hotkey: resolved.snip_hotkey.format(),
             paste_hotkey: resolved.paste_hotkey.format(),
+            quick_save_path_hotkey: resolved.quick_save_path_hotkey.format(),
             hotkey_backend: resolved.hotkey_backend.config_value().to_string(),
             // 粘贴时常带入尾随空白/换行，直接落盘会让 Authorization 头失效。
             ocr_api_key: self.values.ocr_api_key.trim().to_string(),
@@ -458,6 +463,11 @@ impl Draft {
             self.hotkey_field(Field::SnipHotkey, &self.values.snip_hotkey, &mut errors);
         let mut paste_hotkey =
             self.hotkey_field(Field::PasteHotkey, &self.values.paste_hotkey, &mut errors);
+        let mut quick_save_path_hotkey = self.hotkey_field(
+            Field::QuickSavePathHotkey,
+            &self.values.quick_save_path_hotkey,
+            &mut errors,
+        );
 
         // 两个动作共用一个组合键时，后注册的那个会失败或抢走前一个的事件；
         // 错误必须同时落在两个字段上，用户才知道要改哪一边。
@@ -468,6 +478,44 @@ impl Draft {
                 errors.push(FieldError::new(Field::PasteHotkey, message));
                 snip_hotkey = None;
                 paste_hotkey = None;
+            }
+        }
+
+        // 截图界面内的「快速保存并复制路径」不能占用固定键，也不能和全局
+        // 截图/贴图热键相同；冲突时把错误落到相关字段，保存按钮才会禁用。
+        if let Some(local) = quick_save_path_hotkey {
+            if let Some(used_by) = crate::hotkey::quick_save_path_reserved_use(local) {
+                errors.push(FieldError::new(
+                    Field::QuickSavePathHotkey,
+                    format!(
+                        "{} 已被截图界面的「{used_by}」占用，请换一个组合键",
+                        local.format()
+                    ),
+                ));
+                quick_save_path_hotkey = None;
+            } else if let Some(snip) = snip_hotkey {
+                if local == snip {
+                    let message = format!(
+                        "快速保存并复制路径不能与截图全局热键使用同一个组合键（{}）",
+                        local.format()
+                    );
+                    errors.push(FieldError::new(Field::QuickSavePathHotkey, message.clone()));
+                    errors.push(FieldError::new(Field::SnipHotkey, message));
+                    quick_save_path_hotkey = None;
+                }
+            }
+            if quick_save_path_hotkey.is_some() {
+                if let Some(paste) = paste_hotkey {
+                    if local == paste {
+                        let message = format!(
+                            "快速保存并复制路径不能与贴图全局热键使用同一个组合键（{}）",
+                            local.format()
+                        );
+                        errors.push(FieldError::new(Field::QuickSavePathHotkey, message.clone()));
+                        errors.push(FieldError::new(Field::PasteHotkey, message));
+                        quick_save_path_hotkey = None;
+                    }
+                }
             }
         }
 
@@ -484,6 +532,7 @@ impl Draft {
             Some(max_closed_images),
             Some(snip_hotkey),
             Some(paste_hotkey),
+            Some(quick_save_path_hotkey),
             Some(hotkey_backend),
             Some(ocr_base_url),
             Some(ocr_model),
@@ -495,6 +544,7 @@ impl Draft {
             max_closed_images,
             snip_hotkey,
             paste_hotkey,
+            quick_save_path_hotkey,
             hotkey_backend,
             ocr_base_url,
             ocr_model,
@@ -511,6 +561,7 @@ impl Draft {
             max_closed_images,
             snip_hotkey,
             paste_hotkey,
+            quick_save_path_hotkey,
             hotkey_backend,
             ocr_base_url,
             ocr_model,
@@ -673,6 +724,7 @@ struct Resolved {
     max_closed_images: usize,
     snip_hotkey: Hotkey,
     paste_hotkey: Hotkey,
+    quick_save_path_hotkey: Hotkey,
     hotkey_backend: HotkeyBackend,
     ocr_base_url: String,
     ocr_model: String,
@@ -751,6 +803,7 @@ mod tests {
                         screencast_restore_token: Some("wayland-token".into()),
                         snip_hotkey: "Ctrl+Shift+S".into(),
                         paste_hotkey: "Alt+F4".into(),
+                        quick_save_path_hotkey: "Ctrl+Shift+B".into(),
                         hotkey_backend: "gnome-custom".into(),
                         ocr_api_key: "test-key.1234".into(),
                         ocr_base_url: "https://example.com/v1/chat/completions".into(),
@@ -935,12 +988,14 @@ mod tests {
         let mut draft = draft_from(&Config::default(), &EntryStatus::Missing);
         draft.values.snip_hotkey = "  shift+ctrl+s ".into();
         draft.values.paste_hotkey = "alt+f4".into();
+        draft.values.quick_save_path_hotkey = " ctrl+alt+b ".into();
 
         let config = draft.to_config().expect("合法热键应当通过");
 
         // 写进配置的是规范化形式，避免同一组合键出现多种写法。
         assert_eq!(config.snip_hotkey, "Ctrl+Shift+S");
         assert_eq!(config.paste_hotkey, "Alt+F4");
+        assert_eq!(config.quick_save_path_hotkey, "Ctrl+Alt+B");
     }
 
     #[test]
@@ -965,6 +1020,46 @@ mod tests {
         let mut draft = draft_from(&Config::default(), &EntryStatus::Missing);
         draft.values.paste_hotkey = "PrintScren".into();
         let errors = draft.to_config().expect_err("拼错的键名必须被拒绝");
+        assert!(message_for(&errors, Field::PasteHotkey).is_some());
+    }
+
+    #[test]
+    fn quick_save_path_hotkey_rejects_reserved_and_global_conflicts() {
+        // 非法写法、界面保留键都要落到该字段上。
+        for raw in [
+            "",
+            "Ctrl+Ctrl+B",
+            "B",
+            "Ctrl+C",
+            "Ctrl+S",
+            "Ctrl+X",
+            "Ctrl+V",
+            "Ctrl+Z",
+            "Ctrl+Shift+Z",
+            "F3",
+        ] {
+            let mut draft = draft_from(&Config::default(), &EntryStatus::Missing);
+            draft.values.quick_save_path_hotkey = raw.into();
+            let errors = draft.to_config().expect_err(&format!("{raw:?} 必须被拒绝"));
+            assert!(
+                message_for(&errors, Field::QuickSavePathHotkey).is_some(),
+                "{raw:?} 的错误要落在界面内快捷键：{errors:?}"
+            );
+        }
+
+        // 与当前全局截图/贴图热键撞车时，两个相关字段都要标出来。
+        let mut draft = draft_from(&Config::default(), &EntryStatus::Missing);
+        draft.values.quick_save_path_hotkey = "Shift+F1".into();
+        draft.values.snip_hotkey = "Shift+F1".into();
+        let errors = draft.to_config().expect_err("与全局截图热键冲突");
+        assert!(message_for(&errors, Field::QuickSavePathHotkey).is_some());
+        assert!(message_for(&errors, Field::SnipHotkey).is_some());
+
+        let mut draft = draft_from(&Config::default(), &EntryStatus::Missing);
+        draft.values.quick_save_path_hotkey = "Ctrl+Alt+F3".into();
+        draft.values.paste_hotkey = "Ctrl+Alt+F3".into();
+        let errors = draft.to_config().expect_err("与全局贴图热键冲突");
+        assert!(message_for(&errors, Field::QuickSavePathHotkey).is_some());
         assert!(message_for(&errors, Field::PasteHotkey).is_some());
     }
 
@@ -1146,6 +1241,7 @@ mod tests {
             screencast_restore_token: Some("screencast-token".into()),
             snip_hotkey: "Ctrl+Shift+S".into(),
             paste_hotkey: "Alt+F4".into(),
+            quick_save_path_hotkey: "Ctrl+Alt+B".into(),
             hotkey_backend: "gnome-custom".into(),
             ocr_api_key: "abcd1234.efgh5678".into(),
             ocr_base_url: "https://open.bigmodel.cn/api/paas/v4/chat/completions".into(),
@@ -1435,6 +1531,7 @@ mod tests {
         assert_eq!(restored.max_closed_images, defaults.max_closed_images);
         assert_eq!(restored.snip_hotkey, "F1");
         assert_eq!(restored.paste_hotkey, "F3");
+        assert_eq!(restored.quick_save_path_hotkey, "Ctrl+B");
         // 内部令牌不在界面上，恢复默认不能把它清掉。
         assert_eq!(
             restored.screencast_restore_token.as_deref(),
@@ -1456,5 +1553,6 @@ mod tests {
         assert!(!draft.is_dirty());
         assert_eq!(draft.values.snip_hotkey, "F1");
         assert_eq!(draft.values.paste_hotkey, "F3");
+        assert_eq!(draft.values.quick_save_path_hotkey, "Ctrl+B");
     }
 }

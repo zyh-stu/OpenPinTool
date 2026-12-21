@@ -797,6 +797,50 @@ impl PinApp {
         }
     }
 
+    /// 右键菜单「复制图片路径」：复制一个外部程序能直接打开的绝对路径。
+    ///
+    /// 用户文件贴图（`ephemeral=false`）直接复制原文件绝对路径；截图/剪贴板
+    /// 贴图的 `spec.file` 是缓存里的自定义 `.pinraw`（会随销毁/TTL 消失，且
+    /// 不是标准图片格式），必须先按当前所见导出 PNG 到 Quick Save 目录，再复制
+    /// 该 PNG 路径。只有保存和写剪贴板都成功才提示成功，失败时不改剪贴板。
+    fn copy_image_path(&mut self) {
+        let path = if self.spec.ephemeral {
+            let cfg = crate::config::load();
+            let path = cfg.quick_save_dir.join(crate::capture::timestamp_name());
+            let image = self.output_image();
+            if let Err(err) = crate::fsutil::save_png(image.as_ref(), &path) {
+                self.set_toast(format!("保存失败：{err}"));
+                return;
+            }
+            path
+        } else {
+            self.spec.file.clone()
+        };
+        let text = match crate::fsutil::absolute_path_text(&path) {
+            Ok(text) => text,
+            Err(err) => {
+                self.set_toast(format!("无法获取绝对路径：{err}"));
+                return;
+            }
+        };
+        match crate::clipboard::set_text(&text) {
+            Ok(()) => {
+                if self.spec.ephemeral {
+                    self.set_toast(format!("已保存并复制路径 {text}"));
+                } else {
+                    self.set_toast(format!("已复制路径 {text}"));
+                }
+            }
+            Err(err) => {
+                if self.spec.ephemeral {
+                    self.set_toast(format!("已保存到 {text}，但复制路径失败：{err}"));
+                } else {
+                    self.set_toast(format!("复制路径失败：{err}"));
+                }
+            }
+        }
+    }
+
     /// 右键菜单「OCR 识别文字」：把当前贴图交给结果窗进程。
     ///
     /// 用内存里的 `self.img` 而不是 `spec.file`：临时贴图指向 `.pinraw`，
@@ -1371,6 +1415,7 @@ impl PinApp {
     fn run_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
         match action {
             MenuAction::Copy => self.copy_image(),
+            MenuAction::CopyPath => self.copy_image_path(),
             MenuAction::SaveAs => self.save_as(),
             // OCR 是本项目扩展：识别交给独立的 `__ocr-view` 进程，
             // 贴图窗口本身不引入线程（一图一进程，见模块注释）。

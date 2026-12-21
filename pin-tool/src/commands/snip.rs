@@ -88,6 +88,15 @@ pub(crate) fn run(
         );
     }
     let (outputs, default_action) = resolve_outputs(&cfg, output, save.as_ref());
+    let (quick_save_path_hotkey, hotkey_warning) = crate::hotkey::resolve_quick_save_path_hotkey(
+        &cfg.quick_save_path_hotkey,
+        &cfg.snip_hotkey,
+        &cfg.paste_hotkey,
+    );
+    if let Some(warning) = hotkey_warning {
+        eprintln!("pin-tool: {warning}");
+        crate::debug_log!("snip: {warning}");
+    }
 
     // 覆盖层在自己的闭包里创建，结果通过通道回传：比「Arc<Mutex<Option<…>>>」
     // 嵌套四层更好读，也不需要区分「窗口没创建」和「创建了但没有结果」。
@@ -128,6 +137,7 @@ pub(crate) fn run(
                 history_replays,
                 history_loop,
                 default_action,
+                quick_save_path_hotkey,
                 started,
                 last_area,
                 full,
@@ -243,6 +253,7 @@ fn build_overlay(
     history_replays: Vec<history::ReplayEntry>,
     history_loop: bool,
     default_action: Action,
+    quick_save_path_hotkey: crate::hotkey::Hotkey,
     started: std::time::Instant,
     last_area: Option<history::Area>,
     full: bool,
@@ -317,6 +328,7 @@ fn build_overlay(
         .with_history(history_replays, history_loop)
         .with_foreground(foreground)
         .with_default_action(default_action)
+        .with_quick_save_path_hotkey(quick_save_path_hotkey)
         .with_launch_time(started)
         .with_pending_move(pending_move)
         .with_snip_active(active);
@@ -375,6 +387,9 @@ fn finish_outcome(
     let mut ok = 0usize;
     let mut failures: Vec<String> = Vec::new();
     let mut pin_path: Option<PathBuf> = None;
+    // 快速保存并复制路径：只有 PNG 真正写成功才把路径放进剪贴板，
+    // 所以记住本次实际保存到的路径，循环结束后再写文本剪贴板。
+    let mut saved_path: Option<PathBuf> = None;
     let pin_zoom = fit_zoom(outcome.image.height(), outcome.screen_height_px);
     // 带洞/多块的选区：贴图进程据此把透明像素当成「减出来的洞」——
     // 默认填棋盘蒙板，右键可切成透明 + 鼠标穿透（见 pin/mod.rs）。
@@ -408,6 +423,7 @@ fn finish_outcome(
                     .clone()
                     .unwrap_or_else(|| cfg.quick_save_dir.join(capture::timestamp_name()));
                 fsutil::save_png(&outcome.image, &path).inspect(|()| {
+                    saved_path = Some(path.clone());
                     println!("saved {}", path.display());
                 })
             }
@@ -438,6 +454,21 @@ fn finish_outcome(
             // 一项失败不能吞掉其他输出：贴图动作同时要写剪贴板，
             // 剪贴板不可用不应导致贴图也不发生。
             Err(err) => failures.push(format!("{mode:?}: {err:#}")),
+        }
+    }
+    // `Action::SavePath` 的第二个输出：只有保存成功后才有路径可复制；
+    // 保存失败时这里什么也不做，剪贴板保持原样。
+    if outcome.action == Action::SavePath {
+        if let Some(path) = &saved_path {
+            match fsutil::absolute_path_text(path)
+                .and_then(|text| crate::clipboard::set_text(&text).map(|()| text))
+            {
+                Ok(text) => {
+                    ok += 1;
+                    println!("copied path {text}");
+                }
+                Err(err) => failures.push(format!("ClipboardPath: {err:#}")),
+            }
         }
     }
     for failure in &failures {
@@ -720,6 +751,9 @@ fn plan_outputs(action: Action, explicit: bool, requested: &[Output]) -> Vec<Out
         match action {
             Action::Copy => vec![Output::Clipboard],
             Action::Save => vec![Output::QuickSave],
+            // 先按 QuickSave 写出 PNG；循环结束后的专用分支再写路径文本，
+            // 保证保存失败时不会提前动剪贴板。
+            Action::SavePath => vec![Output::QuickSave],
             // 先启动贴图子进程，再复制剪贴板：子进程启动（约 45ms）与剪贴板写入
             // 并行，贴图窗口能早 30ms 左右出现；两项输出都仍然执行。
             Action::Pin => vec![Output::Pin, Output::Clipboard],
@@ -888,6 +922,12 @@ mod tests {
             vec![Output::Clipboard]
         );
         assert_eq!(plan_outputs(Action::Save, false, &requested), requested);
+        // 快速保存并复制路径的显式动作同样覆盖 CLI -o，先只计划出 QuickSave，
+        // clipboard 文本由收尾分支在保存成功后写入。
+        assert_eq!(
+            plan_outputs(Action::SavePath, true, &requested),
+            vec![Output::QuickSave]
+        );
     }
 
     #[test]

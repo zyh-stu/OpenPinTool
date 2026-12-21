@@ -39,6 +39,12 @@ pub struct Config {
     /// 贴图全局热键，规则同 `snip_hotkey`。
     #[serde(default = "default_paste_hotkey", alias = "hotkey_paste")]
     pub paste_hotkey: String,
+    /// 截图界面内「快速保存并复制路径」快捷键（默认 `Ctrl+B`）。
+    ///
+    /// 它只在截图覆盖层内生效，不是全局热键；非法或与界面保留键/全局热键
+    /// 冲突时由截图进程回退默认值并记日志，不影响整份配置解析。
+    #[serde(default = "default_quick_save_path_hotkey")]
+    pub quick_save_path_hotkey: String,
     /// 全局热键后端：`auto` / `portal` / `gnome-custom`。
     ///
     /// - `auto`：GNOME 桌面用自定义快捷键（应用网格里也能触发），其他桌面走
@@ -110,6 +116,10 @@ fn default_paste_hotkey() -> String {
     crate::hotkey::DEFAULT_PASTE_HOTKEY.into()
 }
 
+fn default_quick_save_path_hotkey() -> String {
+    crate::hotkey::DEFAULT_QUICK_SAVE_PATH_HOTKEY.into()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -123,6 +133,7 @@ impl Default for Config {
             autostart: false,
             snip_hotkey: default_snip_hotkey(),
             paste_hotkey: default_paste_hotkey(),
+            quick_save_path_hotkey: default_quick_save_path_hotkey(),
             hotkey_backend: default_hotkey_backend(),
             ocr_api_key: String::new(),
             ocr_base_url: default_ocr_base_url(),
@@ -837,6 +848,7 @@ mod tests {
         assert_eq!(config.paste_hotkey, crate::hotkey::DEFAULT_PASTE_HOTKEY);
         assert_eq!(config.snip_hotkey, "F1");
         assert_eq!(config.paste_hotkey, "F3");
+        assert_eq!(config.quick_save_path_hotkey, "Ctrl+B");
         assert!(!config.autostart);
     }
 
@@ -854,6 +866,7 @@ mod tests {
         assert!(!config.autostart);
         assert_eq!(config.snip_hotkey, "F1");
         assert_eq!(config.paste_hotkey, "F3");
+        assert_eq!(config.quick_save_path_hotkey, "Ctrl+B");
         // 其余既有字段同样由 serde 默认值补齐。
         assert_eq!(config.pin_backend, "auto");
         assert_eq!(config.max_closed_images, 1);

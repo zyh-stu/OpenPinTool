@@ -139,6 +139,17 @@ fn keyboard_settings_target(is_gnome: bool, is_kde: bool) -> KeyboardSettingsTar
     }
 }
 
+/// 首选项里可录制的快捷键行：两个全局动作 + 一个只在截图界面内生效的动作。
+///
+/// 不复用 `HotkeyAction`：那个枚举对应守护进程上报的 snip/paste 状态，
+/// 界面内快捷键没有全局注册与实际键位，混进去会迫使状态文件多出无意义字段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortcutAction {
+    Snip,
+    Paste,
+    QuickSavePath,
+}
+
 struct PreferencesApp {
     draft: Draft,
     autostart: PlatformAutostart,
@@ -151,9 +162,9 @@ struct PreferencesApp {
     hotkey_status: Option<HotkeyStatus>,
     last_hotkey_refresh: Instant,
     /// 正在录制的热键动作。
-    recording: Option<HotkeyAction>,
-    /// 录制失败的原因（例如按下了不支持的键）。按动作保存，避免两行串味。
-    record_error: Option<(HotkeyAction, String)>,
+    recording: Option<ShortcutAction>,
+    /// 录制失败的原因（例如按下了不支持的键）。按动作保存，避免几行串味。
+    record_error: Option<(ShortcutAction, String)>,
     discard_confirm: bool,
     restore_confirm: bool,
     /// 用户已经确认放弃修改或保存成功：下一次 Close 请求直接放行。
@@ -808,9 +819,27 @@ impl PreferencesApp {
             HotkeyAction::Paste,
         );
 
-        self.hotkey_row(ui, errors, &warnings, &snip_view, HotkeyAction::Snip);
+        self.hotkey_row(
+            ui,
+            errors,
+            &warnings,
+            Some(&snip_view),
+            ShortcutAction::Snip,
+        );
         ui.add_space(6.0);
-        self.hotkey_row(ui, errors, &warnings, &paste_view, HotkeyAction::Paste);
+        self.hotkey_row(
+            ui,
+            errors,
+            &warnings,
+            Some(&paste_view),
+            ShortcutAction::Paste,
+        );
+        ui.add_space(10.0);
+        form_hint(
+            ui,
+            "截图界面内快捷键只在该界面生效，不是全局热键；默认 Ctrl+B 快速保存 PNG 并把绝对路径复制到剪贴板（含滚动长图）。",
+        );
+        self.hotkey_row(ui, errors, &warnings, None, ShortcutAction::QuickSavePath);
         ui.add_space(4.0);
         if self.daemon_running {
             if let Some(status) = &self.hotkey_status {
@@ -840,8 +869,8 @@ impl PreferencesApp {
         ui: &mut egui::Ui,
         errors: &[FieldError],
         warnings: &[(Field, String)],
-        view: &HotkeyView,
-        action: HotkeyAction,
+        view: Option<&HotkeyView>,
+        action: ShortcutAction,
     ) {
         let field = action_field(action);
         let before = action_value(&self.draft, action).to_string();
@@ -903,37 +932,40 @@ impl PreferencesApp {
             }
         }
 
-        if let Some(actual) = &view.actual {
-            form_hint(ui, &format!("当前实际：{actual}"));
-        }
-        if let Some(notice) = &view.notice {
-            form_hint(ui, notice);
-        }
-        if let Some(error) = &view.error {
-            let color = ui.visuals().error_fg_color;
-            indent_column(ui, |ui| {
-                ui.colored_label(color, error);
-            });
-        }
-        if view.portal_mismatch {
-            let color = ui.visuals().warn_fg_color;
-            indent_column(ui, |ui| {
-                ui.colored_label(
-                    color,
-                    "portal 没有采用配置的组合键；应用侧只能发出请求，请在系统快捷键设置中确认。",
-                );
-            });
-            indent_column(ui, |ui| {
-                if ui.button("打开系统快捷键设置").clicked() {
-                    self.open_system_keyboard_settings();
-                }
-            });
-        }
-        if let Some(error) = &self.system_settings_error {
-            let color = ui.visuals().error_fg_color;
-            indent_column(ui, |ui| {
-                ui.colored_label(color, error);
-            });
+        // 界面内快捷键没有守护进程注册状态；只有全局行展示实际键位与 portal 提示。
+        if let Some(view) = view {
+            if let Some(actual) = &view.actual {
+                form_hint(ui, &format!("当前实际：{actual}"));
+            }
+            if let Some(notice) = &view.notice {
+                form_hint(ui, notice);
+            }
+            if let Some(error) = &view.error {
+                let color = ui.visuals().error_fg_color;
+                indent_column(ui, |ui| {
+                    ui.colored_label(color, error);
+                });
+            }
+            if view.portal_mismatch {
+                let color = ui.visuals().warn_fg_color;
+                indent_column(ui, |ui| {
+                    ui.colored_label(
+                        color,
+                        "portal 没有采用配置的组合键；应用侧只能发出请求，请在系统快捷键设置中确认。",
+                    );
+                });
+                indent_column(ui, |ui| {
+                    if ui.button("打开系统快捷键设置").clicked() {
+                        self.open_system_keyboard_settings();
+                    }
+                });
+            }
+            if let Some(error) = &self.system_settings_error {
+                let color = ui.visuals().error_fg_color;
+                indent_column(ui, |ui| {
+                    ui.colored_label(color, error);
+                });
+            }
         }
     }
 
@@ -1113,129 +1145,51 @@ fn escape_outcome(recording: bool, popup_open: bool) -> EscapeOutcome {
 
 /// 热键动作 → 错误归属字段。窗口里所有热键映射都从这里走，
 /// 不再在每个 match 里重复写 `_ => unreachable!`。
-fn action_field(action: HotkeyAction) -> Field {
+fn action_field(action: ShortcutAction) -> Field {
     match action {
-        HotkeyAction::Snip => Field::SnipHotkey,
-        HotkeyAction::Paste => Field::PasteHotkey,
+        ShortcutAction::Snip => Field::SnipHotkey,
+        ShortcutAction::Paste => Field::PasteHotkey,
+        ShortcutAction::QuickSavePath => Field::QuickSavePathHotkey,
     }
 }
 
-fn action_label(action: HotkeyAction) -> &'static str {
+fn action_label(action: ShortcutAction) -> &'static str {
     match action {
-        HotkeyAction::Snip => "截图热键",
-        HotkeyAction::Paste => "贴图热键",
+        ShortcutAction::Snip => "截图热键",
+        ShortcutAction::Paste => "贴图热键",
+        ShortcutAction::QuickSavePath => "快速保存并复制路径",
     }
 }
 
-fn action_value(draft: &Draft, action: HotkeyAction) -> &str {
+fn action_value(draft: &Draft, action: ShortcutAction) -> &str {
     match action {
-        HotkeyAction::Snip => &draft.values.snip_hotkey,
-        HotkeyAction::Paste => &draft.values.paste_hotkey,
+        ShortcutAction::Snip => &draft.values.snip_hotkey,
+        ShortcutAction::Paste => &draft.values.paste_hotkey,
+        ShortcutAction::QuickSavePath => &draft.values.quick_save_path_hotkey,
     }
 }
 
-fn set_hotkey(draft: &mut Draft, action: HotkeyAction, text: String) {
+fn set_hotkey(draft: &mut Draft, action: ShortcutAction, text: String) {
     match action {
-        HotkeyAction::Snip => draft.values.snip_hotkey = text,
-        HotkeyAction::Paste => draft.values.paste_hotkey = text,
+        ShortcutAction::Snip => draft.values.snip_hotkey = text,
+        ShortcutAction::Paste => draft.values.paste_hotkey = text,
+        ShortcutAction::QuickSavePath => draft.values.quick_save_path_hotkey = text,
     }
 }
 
 /// 把 egui 的按键事件转成热键模型。单独修饰键不会到这里（egui 不产生 Key 事件）。
 fn record_hotkey(key: egui::Key, modifiers: egui::Modifiers) -> Result<Hotkey, String> {
-    let key = map_egui_key(key)
+    let mapped = map_egui_key(key)
         .ok_or_else(|| format!("暂不支持按键 {}；请在文本框里手动输入", key.name()))?;
-    // egui 在 Linux 上没有单独的 Super 修饰键状态；mac_cmd 只在 macOS 出现，
-    // 这里统一映射成热键模型的 Super，至少跨平台保存的值是一致的。
-    let modifiers = HotkeyModifiers::new(
-        modifiers.ctrl,
-        modifiers.alt,
-        modifiers.shift,
-        modifiers.mac_cmd,
-    );
-    Hotkey::new(modifiers, key).map_err(|err| err.to_string())
+    // 修饰键与按键映射都复用 hotkey 模块的同一张表：截图界面匹配配置值时
+    // 走的是同一套转换，避免“录制存下来的键在界面里匹配不到”。
+    let modifiers = HotkeyModifiers::from_egui(modifiers);
+    Hotkey::new(modifiers, mapped).map_err(|err| err.to_string())
 }
 
 /// egui 的按键名与热键模型不是一一对应：F25–F35、标点、回车都没有对应项。
 fn map_egui_key(key: egui::Key) -> Option<HotkeyKey> {
-    use egui::Key;
-    Some(match key {
-        Key::A => HotkeyKey::Letter('A'),
-        Key::B => HotkeyKey::Letter('B'),
-        Key::C => HotkeyKey::Letter('C'),
-        Key::D => HotkeyKey::Letter('D'),
-        Key::E => HotkeyKey::Letter('E'),
-        Key::F => HotkeyKey::Letter('F'),
-        Key::G => HotkeyKey::Letter('G'),
-        Key::H => HotkeyKey::Letter('H'),
-        Key::I => HotkeyKey::Letter('I'),
-        Key::J => HotkeyKey::Letter('J'),
-        Key::K => HotkeyKey::Letter('K'),
-        Key::L => HotkeyKey::Letter('L'),
-        Key::M => HotkeyKey::Letter('M'),
-        Key::N => HotkeyKey::Letter('N'),
-        Key::O => HotkeyKey::Letter('O'),
-        Key::P => HotkeyKey::Letter('P'),
-        Key::Q => HotkeyKey::Letter('Q'),
-        Key::R => HotkeyKey::Letter('R'),
-        Key::S => HotkeyKey::Letter('S'),
-        Key::T => HotkeyKey::Letter('T'),
-        Key::U => HotkeyKey::Letter('U'),
-        Key::V => HotkeyKey::Letter('V'),
-        Key::W => HotkeyKey::Letter('W'),
-        Key::X => HotkeyKey::Letter('X'),
-        Key::Y => HotkeyKey::Letter('Y'),
-        Key::Z => HotkeyKey::Letter('Z'),
-        Key::Num0 => HotkeyKey::Digit(0),
-        Key::Num1 => HotkeyKey::Digit(1),
-        Key::Num2 => HotkeyKey::Digit(2),
-        Key::Num3 => HotkeyKey::Digit(3),
-        Key::Num4 => HotkeyKey::Digit(4),
-        Key::Num5 => HotkeyKey::Digit(5),
-        Key::Num6 => HotkeyKey::Digit(6),
-        Key::Num7 => HotkeyKey::Digit(7),
-        Key::Num8 => HotkeyKey::Digit(8),
-        Key::Num9 => HotkeyKey::Digit(9),
-        Key::F1 => HotkeyKey::Function(1),
-        Key::F2 => HotkeyKey::Function(2),
-        Key::F3 => HotkeyKey::Function(3),
-        Key::F4 => HotkeyKey::Function(4),
-        Key::F5 => HotkeyKey::Function(5),
-        Key::F6 => HotkeyKey::Function(6),
-        Key::F7 => HotkeyKey::Function(7),
-        Key::F8 => HotkeyKey::Function(8),
-        Key::F9 => HotkeyKey::Function(9),
-        Key::F10 => HotkeyKey::Function(10),
-        Key::F11 => HotkeyKey::Function(11),
-        Key::F12 => HotkeyKey::Function(12),
-        Key::F13 => HotkeyKey::Function(13),
-        Key::F14 => HotkeyKey::Function(14),
-        Key::F15 => HotkeyKey::Function(15),
-        Key::F16 => HotkeyKey::Function(16),
-        Key::F17 => HotkeyKey::Function(17),
-        Key::F18 => HotkeyKey::Function(18),
-        Key::F19 => HotkeyKey::Function(19),
-        Key::F20 => HotkeyKey::Function(20),
-        Key::F21 => HotkeyKey::Function(21),
-        Key::F22 => HotkeyKey::Function(22),
-        Key::F23 => HotkeyKey::Function(23),
-        Key::F24 => HotkeyKey::Function(24),
-        Key::Space => HotkeyKey::Space,
-        Key::Tab => HotkeyKey::Tab,
-        Key::Insert => HotkeyKey::Insert,
-        Key::Delete => HotkeyKey::Delete,
-        Key::Home => HotkeyKey::Home,
-        Key::End => HotkeyKey::End,
-        Key::PageUp => HotkeyKey::PageUp,
-        Key::PageDown => HotkeyKey::PageDown,
-        Key::ArrowUp => HotkeyKey::Up,
-        Key::ArrowDown => HotkeyKey::Down,
-        Key::ArrowLeft => HotkeyKey::Left,
-        Key::ArrowRight => HotkeyKey::Right,
-        // PrintScreen 在 egui 0.31 没有 Key 变体，只能手输；
-        // 标点/回车等不在热键支持集合里，也不该被录成全局热键。
-        _ => return None,
-    })
+    HotkeyKey::from_egui(key)
 }
 
 fn backend_description(backend: PinBackend) -> &'static str {
@@ -1391,17 +1345,39 @@ mod tests {
             None,
         );
 
-        assert_eq!(action_field(HotkeyAction::Snip), Field::SnipHotkey);
-        assert_eq!(action_field(HotkeyAction::Paste), Field::PasteHotkey);
-        assert_eq!(action_label(HotkeyAction::Snip), "截图热键");
-        assert_eq!(action_label(HotkeyAction::Paste), "贴图热键");
+        assert_eq!(action_field(ShortcutAction::Snip), Field::SnipHotkey);
+        assert_eq!(action_field(ShortcutAction::Paste), Field::PasteHotkey);
+        assert_eq!(
+            action_field(ShortcutAction::QuickSavePath),
+            Field::QuickSavePathHotkey
+        );
+        assert_eq!(action_label(ShortcutAction::Snip), "截图热键");
+        assert_eq!(action_label(ShortcutAction::Paste), "贴图热键");
+        assert_eq!(
+            action_label(ShortcutAction::QuickSavePath),
+            "快速保存并复制路径"
+        );
 
-        set_hotkey(&mut draft, HotkeyAction::Snip, "Ctrl+Shift+S".into());
-        assert_eq!(action_value(&draft, HotkeyAction::Snip), "Ctrl+Shift+S");
-        assert_eq!(action_value(&draft, HotkeyAction::Paste), "F3");
+        set_hotkey(&mut draft, ShortcutAction::Snip, "Ctrl+Shift+S".into());
+        assert_eq!(action_value(&draft, ShortcutAction::Snip), "Ctrl+Shift+S");
+        assert_eq!(action_value(&draft, ShortcutAction::Paste), "F3");
+        assert_eq!(
+            action_value(&draft, ShortcutAction::QuickSavePath),
+            "Ctrl+B"
+        );
 
-        set_hotkey(&mut draft, HotkeyAction::Paste, "Alt+F4".into());
-        assert_eq!(action_value(&draft, HotkeyAction::Paste), "Alt+F4");
+        set_hotkey(&mut draft, ShortcutAction::Paste, "Alt+F4".into());
+        assert_eq!(action_value(&draft, ShortcutAction::Paste), "Alt+F4");
+
+        set_hotkey(
+            &mut draft,
+            ShortcutAction::QuickSavePath,
+            "Ctrl+Alt+B".into(),
+        );
+        assert_eq!(
+            action_value(&draft, ShortcutAction::QuickSavePath),
+            "Ctrl+Alt+B"
+        );
     }
 
     #[test]

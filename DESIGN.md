@@ -13,6 +13,7 @@
 | 产物 | 单个可执行文件 + 托盘/热键守护进程 + 独立贴图窗口进程 |
 | 交互语言 | 中文 |
 | 全局热键 | 两个动作：截图 / 贴图（默认 `F1` / `F3`，可在首选项改绑；不能新增动作） |
+| 界面内快捷键 | 截图覆盖层内「快速保存并复制路径」默认 `Ctrl+B`（配置字段 `quick_save_path_hotkey`，首选项可改绑；不是全局热键，不新增工具栏按钮） |
 | 配置入口 | 托盘「首选项…」或 `pin-tool preferences`（中文 GUI）；`config` 打印配置路径与 JSON（凭据打码） |
 
 Windows 上窗口置顶、1:1 像素显示都由 Win32 直接保证；
@@ -179,7 +180,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 
 | 路径 | 内容 |
 | --- | --- |
-| `~/.config/pin-tool/config.json` | Quick Save/历史目录、历史回放是否循环、默认输出、`pin_backend`、关闭恢复上限、`autostart`、截图/贴图热键、热键后端、抓屏恢复令牌、OCR 地址/模型/Key/自动复制；Unix 原子替换后权限为 `0600` |
+| `~/.config/pin-tool/config.json` | Quick Save/历史目录、历史回放是否循环、默认输出、`pin_backend`、关闭恢复上限、`autostart`、截图/贴图全局热键、截图界面内「快速保存并复制路径」快捷键 `quick_save_path_hotkey`、热键后端、抓屏恢复令牌、OCR 地址/模型/Key/自动复制；Unix 原子替换后权限为 `0600` |
 | `~/.config/autostart/pin-tool-autostart.desktop` | 登录自启条目；首选项点击即时写入/删除，`Exec` 为当前 exe 绝对路径 |
 | `~/.local/share/applications/pin.tool.PinTool.desktop` | GlobalShortcuts 所需 app id 条目；保存或点击自启时确保，关闭自启不删除 |
 | `$XDG_RUNTIME_DIR/pin-tool/hotkeys.json` | 热键 `configured` / `actual` / `error` / `updated`；启动/重绑时写，干净退出删除 |
@@ -463,6 +464,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | --- | --- |
 | 剪贴板 | `arboard` 写入 RGBA；Linux 上剪贴板内容由进程持有，写入时启动 `__clipboard-image` / `__clipboard-text` 子进程代持并应答 X11/Wayland 请求，直到被新内容覆盖；Windows/macOS 直接写入系统剪贴板 |
 | Quick Save | `~/图片/PinTool/PinTool_时间戳.png`（本地时区） |
+| 快速保存并复制路径 | 截图界面内快捷键（默认 `Ctrl+B`，配置字段 `quick_save_path_hotkey`，首选项可改绑）；先按 Quick Save 保存 PNG，成功后再把保存文件的绝对路径纯文本写入剪贴板（覆盖原剪贴板，不加引号/换行）；保存失败时不改剪贴板；Linux 仍由 `__clipboard-text` 子进程代持。手改配置非法、占用界面保留键（`Ctrl+C/S/X/V/Z`、`Ctrl+Shift+Z`、`F3`）或与当前全局截图/贴图热键冲突时，启动回退默认 `Ctrl+B` 并写 stderr/debug 日志 |
 | 贴图 | 写临时原图（`.pinraw`），spawn `__pin`，并**同时复制剪贴板**；长图高于屏幕时初始缩放适配屏高（最低 10%），普通截图 1:1 |
 | 默认动作 | 回车使用配置默认输出；工具栏/快捷键是显式动作，覆盖本次输出 |
 | 历史 | 成功输出后写完整底图 + 选区；滚动长图写 `source=scroll`、`tall=true`，保存底图供 `,`/`.` 回放，但 `--last` 跳过 |
@@ -484,7 +486,11 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   截图覆盖层因此位于其上方；截图结束恢复 `AlwaysOnTop`。首帧也读取同一快照，
   不会在降层状态下先闪一帧 `AlwaysOnTop`。
 - **交互**：左键拖动、方向键移动窗口（`Shift` 10pt）、滚轮缩放、`Ctrl+C`/`Ctrl+S`；
-  右键菜单提供复制、另存为、OCR 识别文字（扩展）、缩放、关闭、销毁。「重置贴图」
+  右键菜单提供复制、复制图片路径、另存为、OCR 识别文字（扩展）、缩放、关闭、销毁。
+  「复制图片路径」对用户文件贴图（`ephemeral=false`）复制 `spec.file` 的绝对路径；
+  对截图/剪贴板贴图（`ephemeral=true`，`spec.file` 是缓存里的自定义 `.pinraw`）先按
+  当前所见（与复制/另存为同一个 `output_image`）快速保存 PNG 到 Quick Save 目录，再复制
+  该 PNG 的绝对路径；成功后窗口保持打开并 toast，失败不改剪贴板，不修改 `spec.file`。「重置贴图」
   （中键单击，100% 大小 + 100% 不透明）因透明度已移除而不单列，归位职责并入「缩放 → 100%」。
   单击**不**启动系统移动循环：按下只记录状态，指针位移超过 4pt（`DRAG_START_DISTANCE`）
   才发一次 `StartDrag`。以前按下就发，`SC_MOVE` 模态循环会在按钮已松开后才开始/结束，
@@ -608,7 +614,12 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
     是否过旧只看 `pin-tool.lock` 的 flock，不用时间戳判断。
   - 录制受 egui-winit 限制：Linux 不暴露 `Super`、也收不到 `PrintScreen`，界面常驻提示
     “Super 组合请直接输入”，README 记录同一限制。
-  - 截图界面内保留 `Enter`、`Esc`、`Ctrl+C`、`Ctrl+S`、`Ctrl+Z/Shift+Z`。
+  - 截图界面内保留 `Enter`、`Esc`、`Ctrl+C`、`Ctrl+S`、`Ctrl+Z/Shift+Z`，另加可改绑的
+    「快速保存并复制路径」`Ctrl+B`（配置字段 `quick_save_path_hotkey`，首选项「快捷键」区第三行，
+    复用录制与 `Hotkey` 校验；它是界面内快捷键，不参与守护进程全局热键注册/状态文件）。
+    普通选区标注阶段与滚动长图预览都生效，文字编辑器/区域手势打开时与 Ctrl+C/S 一同让路。
+    首选项保存时拒绝保留键与当前全局截图/贴图热键冲突；手动改配置的非法/冲突值在截图进程
+    启动时回退 `Ctrl+B` 并记日志。贴图窗口不绑定该快捷键，只提供右键「复制图片路径」。
 - **单实例**：`fs2` 排他锁；第二个 daemon 直接退出。
 - **健壮性**：
   - 托盘宿主（StatusNotifierItem）缺失时只禁用托盘并提示，热键照常工作；

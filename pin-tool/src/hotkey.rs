@@ -1,14 +1,17 @@
-//! 全局热键的纯数据模型：解析、规范化、校验与 portal trigger 生成。
+//! 热键的纯数据模型：解析、规范化、校验与 portal trigger 生成。
 //!
-//! 为什么单独成模块：首选项窗口（录制/手输）与守护进程（X11 键码注册、Wayland portal）
-//! 必须共享同一套键名与校验规则；否则界面认为合法的组合键要到守护进程注册时才失败。
-//! 本模块不依赖 egui、不注册任何热键、不读写文件，供 UI 与 daemon 复用并便于测试。
+//! 为什么单独成模块：首选项窗口（录制/手输）、截图界面内快捷键与守护进程
+//! （X11 键码注册、Wayland portal）必须共享同一套键名与校验规则；否则界面认为
+//! 合法的组合键要到运行时才失败。除把 egui 的按键事件翻译成模型值外，本模块
+//! 不依赖窗口、不注册任何热键、不读写文件，供 UI 与 daemon 复用并便于测试。
 
 use std::fmt;
 
 /// 配置里的默认热键：截图 F1、贴图 F3（沿用项目约定）。
 pub const DEFAULT_SNIP_HOTKEY: &str = "F1";
 pub const DEFAULT_PASTE_HOTKEY: &str = "F3";
+/// 截图界面内「快速保存并复制路径」的默认快捷键（不是全局热键）。
+pub const DEFAULT_QUICK_SAVE_PATH_HOTKEY: &str = "Ctrl+B";
 
 /// 支持集合中的非修饰键。
 ///
@@ -117,6 +120,91 @@ impl Key {
         )
     }
 
+    /// 把 egui 的按键事件翻译成热键模型的值。
+    ///
+    /// 首选项录键与截图界面匹配界面内快捷键必须共用这一张映射表：
+    /// 两边各写一遍时，录制能存下来的键可能在实际界面里匹配不到。
+    pub fn from_egui(key: egui::Key) -> Option<Self> {
+        use egui::Key;
+        Some(match key {
+            Key::A => Self::Letter('A'),
+            Key::B => Self::Letter('B'),
+            Key::C => Self::Letter('C'),
+            Key::D => Self::Letter('D'),
+            Key::E => Self::Letter('E'),
+            Key::F => Self::Letter('F'),
+            Key::G => Self::Letter('G'),
+            Key::H => Self::Letter('H'),
+            Key::I => Self::Letter('I'),
+            Key::J => Self::Letter('J'),
+            Key::K => Self::Letter('K'),
+            Key::L => Self::Letter('L'),
+            Key::M => Self::Letter('M'),
+            Key::N => Self::Letter('N'),
+            Key::O => Self::Letter('O'),
+            Key::P => Self::Letter('P'),
+            Key::Q => Self::Letter('Q'),
+            Key::R => Self::Letter('R'),
+            Key::S => Self::Letter('S'),
+            Key::T => Self::Letter('T'),
+            Key::U => Self::Letter('U'),
+            Key::V => Self::Letter('V'),
+            Key::W => Self::Letter('W'),
+            Key::X => Self::Letter('X'),
+            Key::Y => Self::Letter('Y'),
+            Key::Z => Self::Letter('Z'),
+            Key::Num0 => Self::Digit(0),
+            Key::Num1 => Self::Digit(1),
+            Key::Num2 => Self::Digit(2),
+            Key::Num3 => Self::Digit(3),
+            Key::Num4 => Self::Digit(4),
+            Key::Num5 => Self::Digit(5),
+            Key::Num6 => Self::Digit(6),
+            Key::Num7 => Self::Digit(7),
+            Key::Num8 => Self::Digit(8),
+            Key::Num9 => Self::Digit(9),
+            Key::F1 => Self::Function(1),
+            Key::F2 => Self::Function(2),
+            Key::F3 => Self::Function(3),
+            Key::F4 => Self::Function(4),
+            Key::F5 => Self::Function(5),
+            Key::F6 => Self::Function(6),
+            Key::F7 => Self::Function(7),
+            Key::F8 => Self::Function(8),
+            Key::F9 => Self::Function(9),
+            Key::F10 => Self::Function(10),
+            Key::F11 => Self::Function(11),
+            Key::F12 => Self::Function(12),
+            Key::F13 => Self::Function(13),
+            Key::F14 => Self::Function(14),
+            Key::F15 => Self::Function(15),
+            Key::F16 => Self::Function(16),
+            Key::F17 => Self::Function(17),
+            Key::F18 => Self::Function(18),
+            Key::F19 => Self::Function(19),
+            Key::F20 => Self::Function(20),
+            Key::F21 => Self::Function(21),
+            Key::F22 => Self::Function(22),
+            Key::F23 => Self::Function(23),
+            Key::F24 => Self::Function(24),
+            Key::Space => Self::Space,
+            Key::Tab => Self::Tab,
+            Key::Insert => Self::Insert,
+            Key::Delete => Self::Delete,
+            Key::Home => Self::Home,
+            Key::End => Self::End,
+            Key::PageUp => Self::PageUp,
+            Key::PageDown => Self::PageDown,
+            Key::ArrowUp => Self::Up,
+            Key::ArrowDown => Self::Down,
+            Key::ArrowLeft => Self::Left,
+            Key::ArrowRight => Self::Right,
+            // PrintScreen 在 egui 0.31 没有 Key 变体；标点/回车等不在支持集合里，
+            // 也不该被录成快捷键。
+            _ => return None,
+        })
+    }
+
     /// portal（XDG GlobalShortcuts）trigger 里的键名。
     ///
     /// 合成器（GNOME）按 GDK accelerator 名称解析 trigger：字母用小写、
@@ -197,6 +285,19 @@ impl Modifiers {
 
     pub fn is_empty(self) -> bool {
         !(self.ctrl || self.alt || self.shift || self.super_key)
+    }
+
+    /// 把 egui 的修饰键状态转成热键模型。
+    ///
+    /// egui 在 Linux 上没有单独的 Super 修饰键状态；mac_cmd 只在 macOS 出现，
+    /// 这里统一映射成模型的 Super，至少跨平台保存的值一致。
+    pub fn from_egui(modifiers: egui::Modifiers) -> Self {
+        Self::new(
+            modifiers.ctrl,
+            modifiers.alt,
+            modifiers.shift,
+            modifiers.mac_cmd,
+        )
     }
 
     /// 人类可读前缀（`Ctrl+Alt`），空集合返回空串。
@@ -318,6 +419,12 @@ impl Hotkey {
         self.key
     }
 
+    /// 用 egui 的按键与修饰键状态构造热键；不支持的键返回 `None`。
+    pub fn from_egui(key: egui::Key, modifiers: egui::Modifiers) -> Option<Self> {
+        let key = Key::from_egui(key)?;
+        Self::new(Modifiers::from_egui(modifiers), key).ok()
+    }
+
     /// 规范化文本，例如 `ctrl+shift+s` → `Ctrl+Shift+S`。
     pub fn format(self) -> String {
         let prefix = self.modifiers.display_prefix();
@@ -368,6 +475,86 @@ impl fmt::Display for Hotkey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.format())
     }
+}
+
+/// 截图界面内快捷键与固定动作的冲突说明。
+///
+/// 返回被占用的动作名；`None` 表示未被界面内保留键占用。`Enter`/`Esc` 不接受
+/// 修饰键组合也不在 [`Key`] 支持集合里，无需在这里列出。
+pub fn quick_save_path_reserved_use(hotkey: Hotkey) -> Option<&'static str> {
+    let ctrl = Modifiers::new(true, false, false, false);
+    let ctrl_shift = Modifiers::new(true, false, true, false);
+    let reserved = [
+        (ctrl, Key::Letter('C'), "复制"),
+        (ctrl, Key::Letter('S'), "保存"),
+        // egui-winit 会把 Ctrl+X / Ctrl+V 转成 Event::Cut / Event::Paste 并吞掉按键，
+        // 允许它们做界面内热键只会得到一个永远不触发的配置。
+        (ctrl, Key::Letter('X'), "剪切"),
+        (ctrl, Key::Letter('V'), "粘贴"),
+        (ctrl, Key::Letter('Z'), "撤销"),
+        (ctrl_shift, Key::Letter('Z'), "重做"),
+        (Modifiers::none(), Key::Function(3), "贴图"),
+    ];
+    reserved
+        .into_iter()
+        .find(|(modifiers, key, _)| hotkey.modifiers == *modifiers && hotkey.key == *key)
+        .map(|(_, _, label)| label)
+}
+
+/// 解析并校验截图界面内「快速保存并复制路径」的快捷键。
+///
+/// 手改配置里的非法值、与界面保留键或当前全局截图/贴图热键冲突的值都回退默认
+/// `Ctrl+B`，并返回一条给人看的说明；截图本身不能因为一个坏配置就打不开。
+pub fn resolve_quick_save_path_hotkey(
+    raw: &str,
+    snip_global: &str,
+    paste_global: &str,
+) -> (Hotkey, Option<String>) {
+    let default = || {
+        Hotkey::parse(DEFAULT_QUICK_SAVE_PATH_HOTKEY)
+            .expect("内置默认的快速保存并复制路径快捷键必须合法")
+    };
+    let hotkey = match Hotkey::parse(raw) {
+        Ok(hotkey) => hotkey,
+        Err(err) => {
+            let fallback = default();
+            return (
+                fallback,
+                Some(format!(
+                    "配置的快速保存并复制路径快捷键「{raw}」非法：{err}；已改用 {}",
+                    fallback.format()
+                )),
+            );
+        }
+    };
+    if let Some(used_by) = quick_save_path_reserved_use(hotkey) {
+        let fallback = default();
+        return (
+            fallback,
+            Some(format!(
+                "配置的快速保存并复制路径快捷键 {} 已被截图界面的「{used_by}」占用；已改用 {}",
+                hotkey.format(),
+                fallback.format()
+            )),
+        );
+    }
+    let snip = Hotkey::parse(snip_global)
+        .unwrap_or_else(|_| Hotkey::parse(DEFAULT_SNIP_HOTKEY).expect("默认全局截图热键必须合法"));
+    let paste = Hotkey::parse(paste_global)
+        .unwrap_or_else(|_| Hotkey::parse(DEFAULT_PASTE_HOTKEY).expect("默认全局贴图热键必须合法"));
+    if hotkey == snip || hotkey == paste {
+        let label = if hotkey == snip { "截图" } else { "贴图" };
+        let fallback = default();
+        return (
+            fallback,
+            Some(format!(
+                "配置的快速保存并复制路径快捷键 {} 与{label}全局热键冲突；已改用 {}",
+                hotkey.format(),
+                fallback.format()
+            )),
+        );
+    }
+    (hotkey, None)
 }
 
 /// 解析/校验失败原因。文案保持模型层的中文，UI 直接展示在字段下方。
@@ -863,6 +1050,77 @@ mod tests {
         ] {
             let key = Key::parse(name).unwrap();
             assert_eq!(key.portal_name(), portal, "{name}");
+        }
+    }
+
+    #[test]
+    fn egui_translation_matches_parser_across_common_keys() {
+        for (egui_key, text) in [
+            (egui::Key::B, "Ctrl+B"),
+            (egui::Key::S, "Ctrl+Shift+S"),
+            (egui::Key::Num0, "Ctrl+0"),
+            (egui::Key::F12, "Alt+F12"),
+            (egui::Key::ArrowLeft, "Ctrl+Left"),
+        ] {
+            let modifiers = egui::Modifiers {
+                ctrl: text.contains("Ctrl"),
+                alt: text.contains("Alt"),
+                shift: text.contains("Shift"),
+                ..Default::default()
+            };
+            assert_eq!(
+                Hotkey::from_egui(egui_key, modifiers),
+                Some(parsed(text)),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            Hotkey::from_egui(egui::Key::Enter, egui::Modifiers::NONE),
+            None
+        );
+    }
+
+    #[test]
+    fn quick_save_path_reserved_uses_cover_fixed_overlay_shortcuts() {
+        for (text, label) in [
+            ("Ctrl+C", "复制"),
+            ("Ctrl+S", "保存"),
+            ("Ctrl+X", "剪切"),
+            ("Ctrl+V", "粘贴"),
+            ("Ctrl+Z", "撤销"),
+            ("Ctrl+Shift+Z", "重做"),
+            ("F3", "贴图"),
+        ] {
+            assert_eq!(
+                quick_save_path_reserved_use(parsed(text)),
+                Some(label),
+                "{text}"
+            );
+        }
+        assert_eq!(quick_save_path_reserved_use(parsed("Ctrl+B")), None);
+        assert_eq!(quick_save_path_reserved_use(parsed("Ctrl+Alt+B")), None);
+    }
+
+    #[test]
+    fn quick_save_path_resolution_falls_back_on_bad_or_conflicting_values() {
+        let default = parsed(DEFAULT_QUICK_SAVE_PATH_HOTKEY);
+        assert_eq!(default.format(), "Ctrl+B");
+        assert_eq!(
+            resolve_quick_save_path_hotkey("ctrl+alt+b", "F1", "F3"),
+            (parsed("Ctrl+Alt+B"), None)
+        );
+
+        // 非法、保留键、与全局热键重键都回退默认，并给出说明。
+        for (raw, snip, paste) in [
+            ("Ctrl+Ctrl+B", "F1", "F3"),
+            ("Ctrl+C", "F1", "F3"),
+            ("F3", "F1", "F3"),
+            ("F1", "F1", "F3"),
+            ("F5", "F1", "F5"),
+        ] {
+            let (resolved, warning) = resolve_quick_save_path_hotkey(raw, snip, paste);
+            assert_eq!(resolved, default, "{raw}");
+            assert!(warning.is_some(), "{raw} 必须留下回退说明");
         }
     }
 

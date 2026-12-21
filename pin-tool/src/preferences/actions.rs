@@ -389,6 +389,7 @@ mod tests {
             screencast_restore_token: Some("wayland-token".into()),
             snip_hotkey: "Ctrl+Shift+S".into(),
             paste_hotkey: "Alt+F4".into(),
+            quick_save_path_hotkey: "Ctrl+Alt+B".into(),
             hotkey_backend: "gnome-custom".into(),
             ocr_api_key: "test-key.1234".into(),
             ocr_base_url: "https://open.bigmodel.cn/api/paas/v4/chat/completions".into(),

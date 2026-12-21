@@ -39,6 +39,8 @@ use std::sync::{Arc, Mutex};
 pub enum Action {
     Copy,
     Save,
+    /// 快速保存到 Quick Save 目录，并把保存文件的绝对路径复制到剪贴板。
+    SavePath,
     Pin,
     /// 识别文字（本项目扩展）。不参与 `-o` 输出计划，交给 OCR 结果窗进程。
     Ocr,
@@ -292,6 +294,8 @@ pub struct SnipApp {
     ppp_set: bool,
     cursor_px: (f32, f32),
     default_action: Action,
+    /// 截图界面内「快速保存并复制路径」快捷键（默认 Ctrl+B，可在首选项改绑）。
+    quick_save_path_hotkey: crate::hotkey::Hotkey,
     focus_lost_at: Option<std::time::Instant>,
     refocus_attempts: u32,
     /// F1 唤起后等待焦点恢复；Wayland 无法自行聚焦，超时后请 daemon 重新截图。
@@ -441,6 +445,10 @@ impl SnipApp {
             ppp_set: false,
             cursor_px: (0.0, 0.0),
             default_action: Action::Copy,
+            quick_save_path_hotkey: crate::hotkey::Hotkey::parse(
+                crate::hotkey::DEFAULT_QUICK_SAVE_PATH_HOTKEY,
+            )
+            .expect("内置默认的快速保存并复制路径快捷键必须合法"),
             focus_lost_at: None,
             refocus_attempts: 0,
             raise_recovery: RaiseRecovery::default(),
@@ -548,6 +556,12 @@ impl SnipApp {
     /// 用户按 Enter 确认时执行的动作。
     pub fn with_default_action(mut self, action: Action) -> Self {
         self.default_action = action;
+        self
+    }
+
+    /// 注入首选项/配置校验后的界面内「快速保存并复制路径」快捷键。
+    pub fn with_quick_save_path_hotkey(mut self, hotkey: crate::hotkey::Hotkey) -> Self {
+        self.quick_save_path_hotkey = hotkey;
         self
     }
 
@@ -2637,6 +2651,11 @@ impl SnipApp {
             if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.command) {
                 signals.finish = Some((Action::Save, true));
             }
+            // 界面内快捷键可改绑：直接按事件里的真实修饰键与模型值比较，不写死
+            // Ctrl+B；只在标注阶段且没有文字编辑器/区域手势时触发（与 Ctrl+S 同门禁）。
+            if quick_save_path_hotkey_pressed(ctx, self.quick_save_path_hotkey) {
+                signals.finish = Some((Action::SavePath, true));
+            }
             if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.command) {
                 if input.shift {
                     signals.redo = true;
@@ -3632,6 +3651,27 @@ fn draft_is_valid(shape: &Shape) -> bool {
             .map(|(x0, y0, x1, y1)| (x1 - x0).abs() > 3.0 && (y1 - y0).abs() > 3.0)
             .unwrap_or(false),
     }
+}
+
+/// 本帧是否按下了配置的界面内快捷键。
+///
+/// 用事件上的修饰键而不是 `i.modifiers`：事件记录的是按键按下那一刻的组合，
+/// 用户松开修饰键的同一帧也不会误判；转换复用 `Hotkey::from_egui`，与首选项
+/// 录制按钮共用同一张键名映射表。
+fn quick_save_path_hotkey_pressed(ctx: &egui::Context, hotkey: crate::hotkey::Hotkey) -> bool {
+    ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if crate::hotkey::Hotkey::from_egui(*key, *modifiers) == Some(hotkey)
+            )
+        })
+    })
 }
 
 /// 方向键 → 单位位移（每按一次 1 像素）。
@@ -4709,5 +4749,67 @@ mod region_state_tests {
 
         app.redo();
         assert_eq!(app.annotations.shapes()[0].points[0].0, 25.0);
+    }
+
+    fn key_event_input(key: egui::Key, ctrl: bool, alt: bool, shift: bool) -> egui::RawInput {
+        let modifiers = egui::Modifiers {
+            ctrl,
+            alt,
+            shift,
+            command: ctrl,
+            ..Default::default()
+        };
+        egui::RawInput {
+            modifiers,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ctrl_b_triggers_quick_save_and_copy_path_by_default() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let mut signals = FrameSignals::default();
+        let _ = ctx.run(key_event_input(egui::Key::B, true, false, false), |ctx| {
+            app.annotate_keys(ctx, &idle_input(), &mut signals);
+        });
+        assert_eq!(signals.finish, Some((Action::SavePath, true)));
+    }
+
+    #[test]
+    fn quick_save_path_shortcut_honors_rebound_configuration_and_rejects_extra_modifiers() {
+        let mut app = app();
+        app.quick_save_path_hotkey = crate::hotkey::Hotkey::parse("Ctrl+Alt+B").unwrap();
+
+        // 旧默认键不再触发，避免改绑后仍被 Ctrl+B 抢走。
+        let ctx = egui::Context::default();
+        let mut signals = FrameSignals::default();
+        let _ = ctx.run(key_event_input(egui::Key::B, true, false, false), |ctx| {
+            app.annotate_keys(ctx, &idle_input(), &mut signals);
+        });
+        assert!(signals.finish.is_none());
+
+        // 配置的组合键触发。
+        let ctx = egui::Context::default();
+        let mut signals = FrameSignals::default();
+        let _ = ctx.run(key_event_input(egui::Key::B, true, true, false), |ctx| {
+            app.annotate_keys(ctx, &idle_input(), &mut signals);
+        });
+        assert_eq!(signals.finish, Some((Action::SavePath, true)));
+
+        // 多按一个 Shift 不是同一个组合键。
+        let ctx = egui::Context::default();
+        let mut signals = FrameSignals::default();
+        let _ = ctx.run(key_event_input(egui::Key::B, true, true, true), |ctx| {
+            app.annotate_keys(ctx, &idle_input(), &mut signals);
+        });
+        assert!(signals.finish.is_none());
     }
 }

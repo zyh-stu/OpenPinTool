@@ -169,6 +169,22 @@ pub fn save_png(img: &RgbaImage, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 写入剪贴板的路径文本：始终是绝对路径，并去掉 Windows `\\?\` 前缀。
+///
+/// 默认 Quick Save 目录本来就是绝对路径；但配置可被手改、CLI `--save` 也可能
+/// 给相对路径。相对路径必须按当前工作目录补全，否则粘贴到别的程序里打不开。
+pub fn absolute_path_text(path: &Path) -> Result<String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .context("无法确定当前工作目录")?
+            .join(path)
+    };
+    let normalized = crate::pin::spec::normalize_path(&absolute);
+    Ok(normalized.to_string_lossy().into_owned())
+}
+
 /// 原子写 PNG：历史底图这类「被索引引用」的文件必须先落盘再更新索引，
 /// 否则崩溃后索引会指向一张写了一半的图片。
 ///
@@ -720,6 +736,26 @@ mod tests {
     }
 
     #[test]
+    fn absolute_path_text_resolves_relative_paths_for_clipboard() {
+        let relative = Path::new("some/relative/shot.png");
+        let text = absolute_path_text(relative).unwrap();
+        let resolved = Path::new(&text);
+        assert!(resolved.is_absolute(), "{text} 必须是绝对路径");
+        assert!(resolved.ends_with(relative), "{text} 应保留原路径尾部");
+        assert!(
+            !text.contains(r"\\?\"),
+            "Windows verbatim 前缀不能泄进剪贴板"
+        );
+
+        let absolute = std::env::temp_dir().join("PinTool_absolute_test.png");
+        let expected = crate::pin::spec::normalize_path(&absolute);
+        assert_eq!(
+            absolute_path_text(&absolute).unwrap(),
+            expected.to_string_lossy()
+        );
+    }
+
+    #[test]
     fn load_pin_image_decodes_rgba_png() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rgba.png");
@@ -764,6 +800,9 @@ mod tests {
         let keep: HashSet<PathBuf> = [alias.join("pin-2-100.png")].into_iter().collect();
         cleanup_temp_images(&real, &keep, Duration::ZERO);
 
-        assert!(referenced.exists(), "通过符号链接引用的临时图不能被当孤儿删掉");
+        assert!(
+            referenced.exists(),
+            "通过符号链接引用的临时图不能被当孤儿删掉"
+        );
     }
 }

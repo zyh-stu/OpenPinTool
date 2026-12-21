@@ -20,7 +20,7 @@ const MENU_GAP: f32 = 2.0;
 /// 这个尺寸只用于「隐藏」的测量窗口（见 `show_menu_viewport` 的 `painted`），
 /// 用户看不到，所以宁大勿小：宽度要能放下最长的「空白区域：透明 + 鼠标穿透」，
 /// 否则首帧会折行并量出一个偏窄的宽度。
-pub(super) const MENU_EST_SIZE: egui::Vec2 = egui::vec2(230.0, 170.0);
+pub(super) const MENU_EST_SIZE: egui::Vec2 = egui::vec2(230.0, 200.0);
 
 /// 不透明窗口（wgpu / 无合成器或 EGL-first 的 X11）不能靠固定偏大的窗口
 /// 尺寸来规避翻页 resize：多出来的区域会被填成菜单底色，在最后一项下面露出
@@ -42,6 +42,7 @@ fn zoom_item_spacing(root_rows: usize, row_h: f32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum MenuAction {
     Copy,
+    CopyPath,
     SaveAs,
     Ocr,
     Zoom(f32),
@@ -276,6 +277,7 @@ pub(super) fn menu_viewport_ui(ctx: &egui::Context, shared: &Arc<Mutex<MenuShare
                 None => {
                     let mut labels: Vec<&str> = [
                         "复制",
+                        "复制图片路径",
                         "另存为…",
                         "OCR 识别文字",
                         "缩放…",
@@ -294,7 +296,7 @@ pub(super) fn menu_viewport_ui(ctx: &egui::Context, shared: &Arc<Mutex<MenuShare
                     width
                 }
             };
-            let root_rows = 6 + usize::from(hole_mask && PinApp::hole_clear_supported());
+            let root_rows = 7 + usize::from(hole_mask && PinApp::hole_clear_supported());
             let mut measured_row_height: Option<f32> = None;
 
             let inner = menu_frame.show(ui, |ui| {
@@ -322,6 +324,9 @@ pub(super) fn menu_viewport_ui(ctx: &egui::Context, shared: &Arc<Mutex<MenuShare
                         }
                         if resp.clicked() {
                             action = Some(MenuAction::Copy);
+                        }
+                        if menu_item(ui, "复制图片路径", content_width).clicked() {
+                            action = Some(MenuAction::CopyPath);
                         }
                         if menu_item(ui, "另存为…", content_width).clicked() {
                             action = Some(MenuAction::SaveAs);
@@ -477,7 +482,7 @@ mod tests {
 
     #[test]
     fn zoom_spacing_fills_missing_rows_evenly() {
-        // 根页 6 行（无洞）比缩放页 5 行多 1 行；有洞 7 行多 2 行。
+        // 根页 7 行（无洞）比缩放页 5 行多 2 行；有洞 8 行多 3 行。
         assert_eq!(zoom_item_spacing(6, 20.0), 4.0);
         assert_eq!(zoom_item_spacing(7, 20.0), 8.0);
         assert_eq!(zoom_item_spacing(5, 20.0), 0.0);

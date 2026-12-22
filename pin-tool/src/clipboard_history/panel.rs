@@ -272,6 +272,10 @@ struct PanelApp {
     x11_taskbar_attempts: u8,
     x11_taskbar_next_retry: Instant,
     previous_active: Option<u32>,
+    /// 面板显示后窗口尚未拿到键盘焦点时的重试（UOS/DDE 对刚映射窗口的
+    /// 首次 Focus 常被忽略，必须重发 EWMH `_NET_ACTIVE_WINDOW` 直到 focused）。
+    focus_retries_left: u8,
+    focus_next_at: Option<Instant>,
     ctx_shared: Arc<Mutex<Option<egui::Context>>>,
 }
 
@@ -304,6 +308,8 @@ impl PanelApp {
             x11_taskbar_attempts: 0,
             x11_taskbar_next_retry: Instant::now(),
             previous_active,
+            focus_retries_left: 12,
+            focus_next_at: Some(Instant::now() + Duration::from_millis(80)),
             ctx_shared,
         }
     }
@@ -379,6 +385,8 @@ impl PanelApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.visible = true;
         self.focus_search = true;
+        self.focus_retries_left = 12;
+        self.focus_next_at = Some(Instant::now() + Duration::from_millis(80));
     }
 
     fn hide_panel(&mut self, ctx: &egui::Context) {
@@ -589,6 +597,23 @@ impl eframe::App for PanelApp {
                     crate::debug_log!("clipboard-panel: 跳过任务栏请求失败：{err:#}");
                 }
             }
+        }
+        let window_focused = ctx.input(|i| i.viewport().focused == Some(true));
+        if window_focused {
+            self.focus_retries_left = 0;
+            self.focus_next_at = None;
+        } else if self.focus_retries_left > 0
+            && self.focus_next_at.is_some_and(|at| Instant::now() >= at)
+        {
+            self.focus_retries_left -= 1;
+            self.focus_next_at = Some(Instant::now() + Duration::from_millis(80));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if let Some(window) = x11_own_window() {
+                x11_activate_window(window);
+            }
+            ctx.request_repaint_after(Duration::from_millis(80));
+        } else if self.focus_retries_left > 0 {
+            ctx.request_repaint_after(Duration::from_millis(80));
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -848,6 +873,42 @@ fn skip_taskbar_self() -> anyhow::Result<bool> {
         }
         Ok(found)
     }
+}
+
+fn x11_own_window() -> Option<u32> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+    let (conn, screen_num) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen_num)?.root;
+    let client_list = conn
+        .intern_atom(false, b"_NET_CLIENT_LIST")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let pid_atom = conn
+        .intern_atom(false, b"_NET_WM_PID")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let reply = conn
+        .get_property(false, root, client_list, AtomEnum::WINDOW, 0, 4096)
+        .ok()?
+        .reply()
+        .ok()?;
+    let own_pid = std::process::id();
+    for window in reply.value32()? {
+        let pid_reply = conn
+            .get_property(false, window, pid_atom, AtomEnum::CARDINAL, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        if pid_reply.value32().and_then(|mut values| values.next()) == Some(own_pid) {
+            return Some(window);
+        }
+    }
+    None
 }
 
 fn x11_active_window() -> Option<u32> {

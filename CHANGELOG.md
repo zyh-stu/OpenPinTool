@@ -7,7 +7,10 @@
 
 ### 修复
 
+- **Linux 文本剪贴板**：`Ctrl+B` 复制的图片路径等文本在 Ubuntu GNOME Wayland 的网页（Edge 等原生 Wayland 浏览器）中无法 `Ctrl+V`；X11/XWayland 文本拥有者补齐 `text/plain` 等标准 target。
 - **历史底图命名**：并发写入时在底图 ID 中加入进程内序号，避免同一时刻生成相同文件名、导致回放按底图去重后少一条记录（Windows 时钟精度较低时可能触发）。
+
+> 验证范围：Ubuntu 自动检查 648 passed（clippy 2 条历史警告）；GNOME Wayland 下 `__clipboard-text` 已暴露 `text/plain` / `text/plain;charset=utf-8` / `UTF8_STRING` 等 target 且替换后正常退出；网页 `Ctrl+V` 待实机确认。
 
 ## [1.0.3] - 2026-12-22
 

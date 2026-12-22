@@ -262,11 +262,202 @@ pub fn serve_image_owner() -> Result<()> {
     }
 }
 
+/// Linux 文本剪贴板的 MIME 目标列表。
+///
+/// GNOME 没有 data-control 协议，arboard 会退回 X11；而 arboard X11 只声明
+/// `UTF8_STRING` / `text/plain;charset=utf-8`，缺少浏览器（如 Wayland 下的
+/// Edge/Chromium）请求的 `text/plain`。这里直接按 ICCCM 自持 X11 selection，
+/// 同时声明新旧客户端都可能请求的全部文本 target。
+#[cfg(target_os = "linux")]
+const X11_TEXT_TARGET_NAMES: [&[u8]; 6] = [
+    b"UTF8_STRING",
+    b"text/plain;charset=utf-8",
+    b"text/plain;charset=UTF-8",
+    b"text/plain",
+    b"STRING",
+    b"TEXT",
+];
+
+/// 自持 X11 CLIPBOARD selection 的文本拥有者。
+///
+/// 为什么不用 arboard 的 X11 后端：它只提供 UTF8_STRING 一个数据格式，
+/// TARGETS 里没有 `text/plain`；`wl-paste` 能读，但原生 Wayland 的 Chromium/Edge
+/// 粘贴文字时只取 `text/plain`，会表现为“剪贴板里有字但 Ctrl+V 没反应”。
+#[cfg(target_os = "linux")]
+struct X11TextOwner {
+    connection: x11rb::rust_connection::RustConnection,
+    clipboard: u32,
+    targets: u32,
+    /// 与 [`X11_TEXT_TARGET_NAMES`] 一一对应的 atom。
+    target_atoms: [u32; 6],
+    text: String,
+}
+
+#[cfg(target_os = "linux")]
+impl X11TextOwner {
+    fn start(text: String) -> Result<Self> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+
+        let (connection, screen_num) =
+            x11rb::connect(None).context("无法连接 X11（DISPLAY 不可用？）")?;
+        let screen = connection
+            .setup()
+            .roots
+            .get(screen_num)
+            .context("X11 screen 编号无效")?;
+        let root = screen.root;
+        let root_depth = screen.root_depth;
+        let root_visual = screen.root_visual;
+        let window = connection
+            .generate_id()
+            .context("无法分配 X11 剪贴板窗口 id")?;
+        // 只用于拥有 selection 和接收 SelectionRequest，不需要映射到屏幕。
+        connection
+            .create_window(
+                root_depth,
+                window,
+                root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::COPY_FROM_PARENT,
+                root_visual,
+                &CreateWindowAux::new(),
+            )
+            .context("无法创建 X11 剪贴板窗口")?;
+        let clipboard = intern_atom(&connection, b"CLIPBOARD")?;
+        let targets = intern_atom(&connection, b"TARGETS")?;
+        let mut target_atoms = [0u32; 6];
+        for (slot, name) in target_atoms.iter_mut().zip(X11_TEXT_TARGET_NAMES) {
+            *slot = intern_atom(&connection, name)?;
+        }
+        connection
+            .set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
+            .context("无法声明 X11 剪贴板所有权")?;
+        // 回读一次确认自己真的拿到了所有权（例如另一个进程抢先占用时能尽早报错）。
+        let owner = connection
+            .get_selection_owner(clipboard)
+            .context("无法查询 X11 剪贴板所有者")?
+            .reply()
+            .context("查询 X11 剪贴板所有者失败")?
+            .owner;
+        if owner != window {
+            anyhow::bail!("无法取得 X11 剪贴板所有权");
+        }
+        Ok(Self {
+            connection,
+            clipboard,
+            targets,
+            target_atoms,
+            text,
+        })
+    }
+
+    fn serve(self) -> Result<()> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::Event;
+
+        loop {
+            let event = self
+                .connection
+                .wait_for_event()
+                .context("等待 X11 剪贴板事件失败")?;
+            match event {
+                // 新的程序取得剪贴板，旧的拥有者退出（与 arboard 的 wait() 语义一致）。
+                Event::SelectionClear(clear) if clear.selection == self.clipboard => return Ok(()),
+                Event::SelectionRequest(request) if request.selection == self.clipboard => {
+                    // 单个请求者窗口已销毁等错误不能让整个剪贴板服务退出。
+                    let _ = self.answer_request(request);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn answer_request(
+        &self,
+        request: x11rb::protocol::xproto::SelectionRequestEvent,
+    ) -> Result<()> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{
+            AtomEnum, ConnectionExt as _, EventMask, PropMode, SelectionNotifyEvent,
+        };
+        use x11rb::wrapper::ConnectionExt as _;
+
+        // ICCCM：property 为 None 是旧客户端写法，约定用 target 作为属性名。
+        let property = if request.property == x11rb::NONE {
+            request.target
+        } else {
+            request.property
+        };
+        let ok = if request.target == self.targets {
+            let atoms = [
+                self.targets,
+                self.target_atoms[0],
+                self.target_atoms[1],
+                self.target_atoms[2],
+                self.target_atoms[3],
+                self.target_atoms[4],
+                self.target_atoms[5],
+            ];
+            self.connection
+                .change_property32(
+                    PropMode::REPLACE,
+                    request.requestor,
+                    property,
+                    AtomEnum::ATOM,
+                    &atoms,
+                )
+                .is_ok()
+        } else if self.target_atoms.contains(&request.target) {
+            self.connection
+                .change_property8(
+                    PropMode::REPLACE,
+                    request.requestor,
+                    property,
+                    request.target,
+                    self.text.as_bytes(),
+                )
+                .is_ok()
+        } else {
+            false
+        };
+        let notify = SelectionNotifyEvent {
+            response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
+            sequence: request.sequence,
+            time: request.time,
+            requestor: request.requestor,
+            selection: request.selection,
+            target: request.target,
+            property: if ok { property } else { x11rb::NONE },
+        };
+        self.connection
+            .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+            .context("发送 X11 SelectionNotify 失败")?;
+        self.connection.flush().context("刷新 X11 剪贴板响应失败")?;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn intern_atom(connection: &x11rb::rust_connection::RustConnection, name: &[u8]) -> Result<u32> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    connection
+        .intern_atom(false, name)
+        .with_context(|| format!("无法查询 X11 atom {}", String::from_utf8_lossy(name)))?
+        .reply()
+        .with_context(|| format!("查询 X11 atom {} 失败", String::from_utf8_lossy(name)))
+        .map(|reply| reply.atom)
+}
+
 /// 内部命令入口：从 stdin 读取 UTF-8 文本并长期持有文本剪贴板。
 pub fn serve_text_owner() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
-        use arboard::SetExtLinux as _;
         use std::io::Read;
 
         finish_owner((|| -> Result<()> {
@@ -275,6 +466,25 @@ pub fn serve_text_owner() -> Result<()> {
                 .lock()
                 .read_to_string(&mut text)
                 .context("读取剪贴板文本失败")?;
+
+            // 有 DISPLAY（X11 或 XWayland）时优先自己持有 X11 selection：
+            // arboard 的 X11 后端缺少 text/plain，Wayland 下的 Chromium/Edge
+            // 无法粘贴文字。连接/建窗失败再退回 arboard，兼容无 XWayland 的
+            // wlroots 等支持 data-control 的纯 Wayland 合成器。
+            if std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty()) {
+                match X11TextOwner::start(text.clone()) {
+                    Ok(owner) => {
+                        report_owner_ready()?;
+                        return owner.serve();
+                    }
+                    Err(_) => {
+                        // 已确认临时创建窗口失败，没有对外宣布就绪前可以安全回退。
+                    }
+                }
+            }
+
+            use arboard::SetExtLinux as _;
+
             let mut clipboard =
                 arboard::Clipboard::new().context("failed to open the clipboard")?;
             clipboard
@@ -316,6 +526,15 @@ pub fn get_image() -> std::result::Result<RgbaImage, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn x11_text_targets_include_plain_text_for_browsers() {
+        assert!(X11_TEXT_TARGET_NAMES.contains(&&b"text/plain"[..]));
+        assert!(X11_TEXT_TARGET_NAMES.contains(&&b"text/plain;charset=utf-8"[..]));
+        assert!(X11_TEXT_TARGET_NAMES.contains(&&b"UTF8_STRING"[..]));
+        assert_eq!(X11_TEXT_TARGET_NAMES.len(), 6);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

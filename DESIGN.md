@@ -462,7 +462,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 
 | 输出 | 逻辑 |
 | --- | --- |
-| 剪贴板 | `arboard` 写入 RGBA；Linux 上剪贴板内容由进程持有，写入时启动 `__clipboard-image` / `__clipboard-text` 子进程代持并应答 X11/Wayland 请求，直到被新内容覆盖；Windows/macOS 直接写入系统剪贴板 |
+| 剪贴板 | `arboard` 写入 RGBA；Linux 上剪贴板内容由进程持有，写入时启动 `__clipboard-image` / `__clipboard-text` 子进程代持并应答 X11/Wayland 请求，直到被新内容覆盖；文本在 `DISPLAY` 可用时由 `X11TextOwner`（`x11rb`）自持 X11 CLIPBOARD，声明 `UTF8_STRING` / `text/plain;charset=utf-8` / `text/plain;charset=UTF-8` / `text/plain` / `STRING` / `TEXT`（兼容原生 Wayland 的 Chromium/Edge 只请求 `text/plain`），无 DISPLAY 时才走 arboard Wayland data-control；Windows/macOS 直接写入系统剪贴板 |
 | Quick Save | `~/图片/PinTool/PinTool_时间戳.png`（本地时区） |
 | 快速保存并复制路径 | 截图界面内快捷键（默认 `Ctrl+B`，配置字段 `quick_save_path_hotkey`，首选项可改绑）；先按 Quick Save 保存 PNG，成功后再把保存文件的绝对路径纯文本写入剪贴板（覆盖原剪贴板，不加引号/换行）；保存失败时不改剪贴板；Linux 仍由 `__clipboard-text` 子进程代持。手改配置非法、占用界面保留键（`Ctrl+C/S/X/V/Z`、`Ctrl+Shift+Z`、`F3`）或与当前全局截图/贴图热键冲突时，启动回退默认 `Ctrl+B` 并写 stderr/debug 日志 |
 | 贴图 | 写临时原图（`.pinraw`），spawn `__pin`，并**同时复制剪贴板**；长图高于屏幕时初始缩放适配屏高（最低 10%），普通截图 1:1 |

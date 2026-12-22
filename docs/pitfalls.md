@@ -1149,3 +1149,20 @@
   不要用 `GetDC(NULL)`；`ReleaseDC` 也要配对传桌面窗口句柄。排查滚动「未检测到滚动」时，
   先看 `diff` 是否恒为 0.000 且捕获耗时正常（这是抓到静态图的特征，不是用户没滚）；
   改抓屏源后要在云桌面实机重测滚动采样。
+
+### 11.60 GNOME Wayland 下 arboard 退回 X11 导致网页 Ctrl+V 粘贴失败
+
+- **现象**（2026-12-22，Ubuntu 26.04 GNOME Wayland + Edge 原生 Wayland）：截图 `Ctrl+B`
+  后剪贴板里能读到图片绝对路径，终端 / `wl-paste` 正常，但在网页输入框按 `Ctrl+V`
+  毫无反应。
+- **根因**：GNOME/Mutter 没有提供 data-control 协议，arboard 3.7 的 Wayland 后端初始化
+  失败后回退 X11（XWayland）。它的 X11 文本拥有者只提供 `UTF8_STRING` 与
+  `text/plain;charset=utf-8`，`wl-paste --list-types` 里没有 `text/plain`；而原生 Wayland
+  的 Chromium/Edge 粘贴文字时只取 `text/plain`，X11 客户端则能读到。`__clipboard-text`
+  虽在存活，但暴露的 target 集合不满足 Wayland 浏览器。
+- **规则**：Linux 文本剪贴板拥有者在 `DISPLAY` 可用时改为自己用 `x11rb` 持有 CLIPBOARD
+  （`X11TextOwner`），`TARGETS` 同时声明 `UTF8_STRING`、`text/plain;charset=utf-8` /
+  `text/plain;charset=UTF-8`、`text/plain`、`STRING`、`TEXT`；无 DISPLAY 时才退回 arboard
+  的 Wayland data-control 路径。验证文本剪贴板不能只看 `wl-paste` 能读到，还要确认
+  `wl-paste --list-types` 含 `text/plain`，并在 Wayland 浏览器网页里实际 `Ctrl+V`。
+

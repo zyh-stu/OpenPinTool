@@ -131,14 +131,41 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          # 三个打包 workflow 可能同时为同一个 tag 建 release：
-          # 已存在就复用，创建冲突则忽略，随后上传自己的产物。
-          gh release view "$tag" >/dev/null 2>&1 \
-            || gh release create "$tag" --title "$tag" --generate-notes \
-            || true
+          # 仓库启用不可变 Release：发布后不能再添加附件，必须先建草稿并上传。
+          # 三端并行创建/复用同一草稿；Windows 构建最慢，本 job 作为统一发布协调者，
+          # 等 Ubuntu / UOS / Windows 三个附件都上传完再解除草稿，避免先发布后附件被拒。
+          ready=0
+          for attempt in $(seq 1 15); do
+            if gh release view "$tag" >/dev/null 2>&1; then ready=1; break; fi
+            gh release create "$tag" --draft --title "$tag" --generate-notes >/dev/null 2>&1 || true
+            sleep 2
+          done
+          [ "$ready" = 1 ] || { echo "无法创建或找到 draft release：$tag" >&2; exit 1; }
           ok=0
           for attempt in 1 2 3 4 5; do
             if gh release upload "$tag" dist/*.zip --clobber; then ok=1; break; fi
             sleep 5
           done
-          [ "$ok" = 1 ]
+          [ "$ok" = 1 ] || { echo "上传 Windows 发布包失败：$tag" >&2; exit 1; }
+
+          version="${tag#v}"
+          ubuntu_asset="pin-tool-${version}-ubuntu-x86_64.tar.gz"
+          uos_asset="pin-tool-${version}-uos20-x86_64.tar.gz"
+          windows_asset="pin-tool-${version}-windows-x64.zip"
+          published=0
+          # 最多等约 20 分钟；任一产物缺失就保持草稿并让 job 失败，不发布残缺 Release。
+          for attempt in $(seq 1 120); do
+            assets=$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            missing=0
+            for name in "$ubuntu_asset" "$uos_asset" "$windows_asset"; do
+              grep -Fxq -- "$name" <<<"$assets" || missing=1
+            done
+            if [ "$missing" = 0 ]; then
+              if gh release edit "$tag" --draft=false; then
+                published=1
+                break
+              fi
+            fi
+            sleep 10
+          done
+          [ "$published" = 1 ] || { echo "等待三端附件超时或发布失败，release 保持草稿：$tag" >&2; exit 1; }

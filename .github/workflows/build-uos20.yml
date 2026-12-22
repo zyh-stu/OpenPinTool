@@ -126,8 +126,10 @@ jobs:
           set -euo pipefail
           archive=$(ls dist/pin-tool-*-uos20-x86_64.tar.gz)
           # 手册必须原样进包；README 仍保留版本头与 UOS 安装说明。
-          tar -tzf "$archive" | grep -q '/USER-MANUAL.txt$'
-          tar -tzf "$archive" | grep -q '/README-UOS.txt$'
+          # 先存列表再匹配，避免 grep -q 提前退出让 tar 收到 SIGPIPE（pipefail 下退出 141）。
+          listing=$(tar -tzf "$archive")
+          grep -q '/USER-MANUAL.txt$' <<<"$listing"
+          grep -q '/README-UOS.txt$' <<<"$listing"
           tar -xOzf "$archive" --wildcards '*/USER-MANUAL.txt' | cmp - packaging/USER-MANUAL.txt
 
       - name: 上传 UOS 兼容包
@@ -159,14 +161,18 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          # 三个打包 workflow 可能同时为同一个 tag 建 release：
-          # 已存在就复用，创建冲突则忽略，随后上传自己的产物。
-          gh release view "$tag" >/dev/null 2>&1 \
-            || gh release create "$tag" --title "$tag" --generate-notes \
-            || true
+          # 仓库启用不可变 Release：发布后不能再添加附件，必须先建草稿并上传。
+          # 三端并行创建/复用同一草稿，等三端附件都到齐后由 build-windows 统一发布。
+          ready=0
+          for attempt in $(seq 1 15); do
+            if gh release view "$tag" >/dev/null 2>&1; then ready=1; break; fi
+            gh release create "$tag" --draft --title "$tag" --generate-notes >/dev/null 2>&1 || true
+            sleep 2
+          done
+          [ "$ready" = 1 ] || { echo "无法创建或找到 draft release：$tag" >&2; exit 1; }
           ok=0
           for attempt in 1 2 3 4 5; do
             if gh release upload "$tag" dist/*.tar.gz --clobber; then ok=1; break; fi
             sleep 5
           done
-          [ "$ok" = 1 ]
+          [ "$ok" = 1 ] || { echo "上传 UOS 20 发布包失败：$tag" >&2; exit 1; }

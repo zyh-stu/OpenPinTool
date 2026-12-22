@@ -438,11 +438,13 @@ fn process_events(events: &[Event], grabbed: &mut [Option<Grabbed>; 3], tx: &Sen
                 }
             }
             Event::KeyRelease(event) => {
-                let event_mods = ModMask::from((event.state & full_mask).bits());
+                // 不能要求修饰键状态与按下时一致：用户先松开 Alt 再松开 V 时，
+                // X11 KeyRelease 的 state 已经不带 Mod1；按 mods 匹配会让 `pressed`
+                // 永远停在 true，下一次 Alt+V 被当成按键自动重复而忽略（表现为
+                // 按很多次只弹出一次）。松开同一个 keycode 就应清除按下状态。
                 for entry in grabbed.iter_mut().flatten() {
-                    if entry.keycode == event.detail && entry.mods == event_mods {
+                    if entry.keycode == event.detail {
                         entry.pressed = false;
-                        break;
                     }
                 }
             }

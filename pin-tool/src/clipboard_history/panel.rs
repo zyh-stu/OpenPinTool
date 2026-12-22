@@ -10,7 +10,7 @@ use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::store::{self, Entry, ItemKind};
 
@@ -149,6 +149,7 @@ pub fn run_panel() -> Result<()> {
         viewport = viewport.with_position(pos);
     }
     let options = crate::renderer::native_options_transient(viewport);
+    let previous_active = x11_active_window();
     let result = crate::renderer::run_native(
         "pin-tool-clipboard-panel",
         options,
@@ -157,7 +158,11 @@ pub fn run_panel() -> Result<()> {
             if let Ok(mut guard) = shared_ctx.lock() {
                 *guard = Some(cc.egui_ctx.clone());
             }
-            Ok(Box::new(PanelApp::new(toggle_rx, shared_ctx.clone())))
+            Ok(Box::new(PanelApp::new(
+                toggle_rx,
+                shared_ctx.clone(),
+                previous_active,
+            )))
         }),
     );
     let _ = std::fs::remove_file(&path);
@@ -264,13 +269,18 @@ struct PanelApp {
     ime_touched: bool,
     composing: bool,
     first_frame: bool,
-    x11_taskbar_patched: bool,
     x11_taskbar_attempts: u8,
+    x11_taskbar_next_retry: Instant,
+    previous_active: Option<u32>,
     ctx_shared: Arc<Mutex<Option<egui::Context>>>,
 }
 
 impl PanelApp {
-    fn new(rx: Receiver<Control>, ctx_shared: Arc<Mutex<Option<egui::Context>>>) -> Self {
+    fn new(
+        rx: Receiver<Control>,
+        ctx_shared: Arc<Mutex<Option<egui::Context>>>,
+        previous_active: Option<u32>,
+    ) -> Self {
         let entries = store::load_entries().unwrap_or_default();
         let filtered: Vec<usize> = (0..entries.len()).collect();
         Self {
@@ -291,8 +301,9 @@ impl PanelApp {
             ime_touched: false,
             composing: false,
             first_frame: true,
-            x11_taskbar_patched: false,
             x11_taskbar_attempts: 0,
+            x11_taskbar_next_retry: Instant::now(),
+            previous_active,
             ctx_shared,
         }
     }
@@ -347,6 +358,10 @@ impl PanelApp {
     }
 
     fn show_panel(&mut self, ctx: &egui::Context) {
+        crate::debug_log!("clipboard-panel: show");
+        if let Some(active) = x11_active_window() {
+            self.previous_active = Some(active);
+        }
         self.reload();
         self.query.clear();
         self.refilter();
@@ -354,6 +369,9 @@ impl PanelApp {
         self.status = None;
         self.ime_snapshot = gnome_input_source();
         self.ime_touched = false;
+        // 每次重新显示后都重新补 skip-taskbar：DDE 映射完成时可能把早先写入的状态清掉。
+        self.x11_taskbar_attempts = 0;
+        self.x11_taskbar_next_retry = Instant::now();
         if let Some(pos) = center_position(PANEL_SIZE) {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
         }
@@ -367,7 +385,13 @@ impl PanelApp {
         if !self.visible {
             return;
         }
+        crate::debug_log!("clipboard-panel: hide");
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // 隐藏（unmap）后把焦点还给打开面板前的窗口；即使窗口管理器已自动切换，
+        // 这条 EWMH 请求也只是重复一次相同目标。
+        if let Some(previous) = self.previous_active.take() {
+            x11_activate_window(previous);
+        }
         self.visible = false;
         if !self.ime_touched {
             restore_gnome_input_source(self.ime_snapshot.as_deref());
@@ -554,12 +578,17 @@ impl eframe::App for PanelApp {
             self.first_frame = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        if !self.x11_taskbar_patched
-            && self.x11_taskbar_attempts < 20
+        if self.x11_taskbar_attempts < 40
             && std::env::var_os("DISPLAY").is_some()
+            && Instant::now() >= self.x11_taskbar_next_retry
         {
             self.x11_taskbar_attempts = self.x11_taskbar_attempts.saturating_add(1);
-            self.x11_taskbar_patched = skip_taskbar_self();
+            self.x11_taskbar_next_retry = Instant::now() + Duration::from_millis(500);
+            if let Err(err) = skip_taskbar_self() {
+                if self.x11_taskbar_attempts == 1 {
+                    crate::debug_log!("clipboard-panel: 跳过任务栏请求失败：{err:#}");
+                }
+            }
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -760,12 +789,11 @@ impl eframe::App for PanelApp {
 /// winit 的 `with_taskbar(false)` 只作用于 Windows；UOS 的 DDE 会把普通窗口
 /// 放进任务栏。这里按 `_NET_WM_PID` 找到本进程的顶层窗口并发 EWMH 请求，
 /// 失败只是仍出现在任务栏，不影响面板功能。
-fn skip_taskbar_self() -> bool {
+fn skip_taskbar_self() -> anyhow::Result<bool> {
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask};
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
     use x11rb::wrapper::ConnectionExt as _;
-
-    (|| -> anyhow::Result<bool> {
+    {
         let (conn, screen_num) = x11rb::connect(None)?;
         let root = conn.setup().roots[screen_num].root;
         let intern = |name: &[u8]| -> anyhow::Result<u32> {
@@ -813,24 +841,60 @@ fn skip_taskbar_self() -> bool {
                 AtomEnum::ATOM,
                 &states,
             )?;
-            let event = ClientMessageEvent::new(
-                32,
-                window,
-                state_atom,
-                [1u32, skip_taskbar, skip_pager, 0, 0],
-            );
-            conn.send_event(
-                false,
-                root,
-                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-                event,
-            )?;
+            // UOS/DDE 实测：窗口已映射后直接写 `_NET_WM_STATE` 可保留；再发
+            // `_NET_WM_STATE` ClientMessage 反而会被 DDE 清空，所以这里只写属性。
             conn.flush()?;
             break;
         }
         Ok(found)
-    })()
-    .unwrap_or(false)
+    }
+}
+
+fn x11_active_window() -> Option<u32> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+    let (conn, screen_num) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen_num)?.root;
+    let atom = conn
+        .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let reply = conn
+        .get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?;
+    let active = reply
+        .value32()?
+        .next()
+        .filter(|window| *window != x11rb::NONE);
+    active
+}
+
+fn x11_activate_window(window: u32) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt as _, EventMask};
+    let Ok((conn, screen_num)) = x11rb::connect(None) else {
+        return;
+    };
+    let Some(screen) = conn.setup().roots.get(screen_num) else {
+        return;
+    };
+    let Ok(cookie) = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW") else {
+        return;
+    };
+    let Ok(reply) = cookie.reply() else { return };
+    // EWMH：source=2 表示来自 pager/面板类工具，timestamp=CurrentTime。
+    let event = ClientMessageEvent::new(32, window, reply.atom, [2u32, 0, 0, 0, 0]);
+    let _ = conn.send_event(
+        false,
+        screen.root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        event,
+    );
+    let _ = conn.flush();
 }
 
 fn gnome_input_source() -> Option<String> {

@@ -59,6 +59,11 @@ try {
 
     Copy-Item (Join-Path $root 'target\release\pin-tool.exe') $stage
     Copy-Item (Join-Path $root 'target\release\pin-toolw.exe') $stage
+    # 所有平台的发布包都带同一份精简手册；缺文件或空文件时直接让打包失败。
+    $manual = Join-Path $root 'packaging\USER-MANUAL.txt'
+    if (-not (Test-Path -LiteralPath $manual -PathType Leaf)) { throw "缺少用户手册：$manual" }
+    if ((Get-Item -LiteralPath $manual).Length -eq 0) { throw "用户手册为空：$manual" }
+    Copy-Item -LiteralPath $manual -Destination (Join-Path $stage 'USER-MANUAL.txt')
     Copy-Item (Join-Path $root 'packaging\USAGE-Windows.txt') (Join-Path $stage 'README-Windows.txt')
 
     # 安装目录不再带版本号，版本必须是 README 第一行，便于安装校验直接读取。

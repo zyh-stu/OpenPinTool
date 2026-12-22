@@ -5,6 +5,10 @@
 
 跨平台截图 / 贴图小工具：**截图 → 标注 → 复制 / 保存 / 贴图到屏幕**。
 
+> 面向最终用户的精简手册见 [`pin-tool/packaging/USER-MANUAL.txt`](pin-tool/packaging/USER-MANUAL.txt)：
+> 各功能用法、快捷键、OCR 与配置修改都在其中，三端发布包内均以 `USER-MANUAL.txt` 附带。
+> 本 README 保留完整功能、构建与平台细节。
+
 整体设计、平台取舍与验证记录见 [`DESIGN.md`](DESIGN.md)。
 
 ## 已实现

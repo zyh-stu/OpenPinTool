@@ -35,6 +35,8 @@ install -m 0644 packaging/pin-tool.desktop "$OUT/$NAME/"
 install -m 0644 packaging/pin.tool.PinTool.desktop "$OUT/$NAME/"
 install -m 0644 packaging/pin-tool-autostart.desktop "$OUT/$NAME/"
 install -m 0644 assets/app-icon.png "$OUT/$NAME/pin-tool.png"
+# 三端发布包共用同一份用户手册，源码只在 packaging/USER-MANUAL.txt 维护。
+install -m 0644 packaging/USER-MANUAL.txt "$OUT/$NAME/"
 
 cat > "$OUT/$NAME/install.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -63,40 +65,38 @@ cat > "$OUT/$NAME/README-UOS.txt" <<EOF
 pin-tool $VERSION（UOS 20 / X11 兼容包）
 =========================================
 
-构建基线：Debian 10 / glibc 2.28，x86_64。
-本包是 X11-only 构建：不包含 Wayland ScreenCast/PipeWire 回退，
-不依赖 libpipewire-0.3.so.0。
+适用：UOS 20 / Deepin 20 等 x86_64、glibc 2.28 及以上的 X11 会话。
+本包是 X11-only 构建：不包含 Wayland 截屏回退，也不依赖 libpipewire-0.3.so.0。
+运行需要 OpenGL 2.1+（Mesa 软件渲染也可）和系统中文字体（Noto Sans CJK / 文泉驿）。
 
-运行要求
+包内文件
 --------
-- UOS 20 / Deepin 20 等 glibc >= 2.28 的 x86_64 系统；
-- X11 会话（UOS DDE 默认会话）；
-- OpenGL 2.1+（Mesa 软件渲染也可）；
-- 系统中文字体（Noto Sans CJK / 文泉驿）。
+  pin-tool           可执行文件（托盘守护进程与命令行共用）
+  install.sh         可选：安装到当前用户 ~/.local，并创建应用菜单项
+  USER-MANUAL.txt    用户使用手册（精简版）：功能用法、快捷键、OCR、配置修改与排障先看它
+  README-UOS.txt     本文件
+  *.desktop、pin-tool.png
 
 快速开始
 --------
   ./pin-tool --help
-  ./pin-tool daemon        # 托盘常驻，F1 截图、F3 贴图
+  ./pin-tool daemon        # 托盘常驻，F1 截图、F3 贴图；也可直接 ./pin-tool
   ./pin-tool snip          # 只截一张图
 
 安装到当前用户（可选）
 ----------------------
   ./install.sh
   ~/.local/bin/pin-tool daemon
-
-配置与数据
-----------
-  ~/.config/pin-tool/config.json
-  ~/.local/share/pin-tool/history/
-  ~/.cache/pin-tool/debug.log（加 --debug 才有详细日志）
+安装后也可从应用菜单启动 pin-tool。升级时解压新包并重新运行 ./install.sh，
+再从托盘菜单「退出」旧程序并从桌面重新打开，让新版本接管热键。
 
 卸载
 ----
-  rm -f ~/.local/bin/pin-tool
-  rm -f ~/.local/share/applications/pin-tool.desktop
-  rm -f ~/.local/share/applications/pin.tool.PinTool.desktop
-  配置与历史按需删除 ~/.config/pin-tool、~/.local/share/pin-tool。
+  删除 ~/.local/bin/pin-tool、~/.local/share/applications/pin-tool.desktop、
+  ~/.local/share/applications/pin.tool.PinTool.desktop 以及
+  ~/.local/share/icons/hicolor/512x512/apps/pin-tool.png。
+  配置（~/.config/pin-tool）与历史（~/.local/share/pin-tool）按需删除；
+  如开启过开机自启，请先在首选项里关闭。
 EOF
 
 tar -C "$OUT" -czf "$OUT/$NAME.tar.gz" "$NAME"

@@ -84,6 +84,19 @@ jobs:
               $actual = (Get-FileHash $name -Algorithm SHA256).Hash.ToLower()
               if ($actual -ne $hash) { throw "SHA256 不匹配：$name" }
             }
+            # 发布包必须带上与仓库源文件一致的 USER-MANUAL.txt，README 首行保留版本号。
+            $manual = Join-Path $dest 'USER-MANUAL.txt'
+            if (-not (Test-Path -LiteralPath $manual) -or (Get-Item -LiteralPath $manual).Length -eq 0) {
+              throw '包内缺少 USER-MANUAL.txt 或内容为空'
+            }
+            $sourceManual = Join-Path $env:GITHUB_WORKSPACE 'pin-tool\packaging\USER-MANUAL.txt'
+            if ((Get-FileHash -LiteralPath $manual).Hash -ne (Get-FileHash -LiteralPath $sourceManual).Hash) {
+              throw '包内 USER-MANUAL.txt 与仓库源文件不一致'
+            }
+            $firstLine = Get-Content (Join-Path $dest 'README-Windows.txt') -Encoding UTF8 -TotalCount 1
+            if ($firstLine -notmatch '^版本：\d+\.\d+\.\d+') {
+              throw 'README-Windows.txt 首行缺少版本号'
+            }
             Get-ChildItem | Select-Object Name, Length
           } finally {
             Pop-Location

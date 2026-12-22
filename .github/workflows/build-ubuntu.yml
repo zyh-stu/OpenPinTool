@@ -77,9 +77,15 @@ jobs:
 
       - name: 打 Ubuntu 发布包
         run: |
+          set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          # 发布包与 Windows/UOS 一样必须带同一份精简用户手册（平铺在 tar 根目录）。
+          test -s packaging/USER-MANUAL.txt
           mkdir -p dist
-          tar -C target/release -czf "dist/pin-tool-${version}-ubuntu-x86_64.tar.gz" pin-tool
+          tar -czf "dist/pin-tool-${version}-ubuntu-x86_64.tar.gz" \
+            -C target/release pin-tool \
+            -C "$PWD/packaging" USER-MANUAL.txt
+          tar -tzf "dist/pin-tool-${version}-ubuntu-x86_64.tar.gz" | grep -qx 'USER-MANUAL.txt'
 
       - name: 上传 Ubuntu 发布包
         uses: actions/upload-artifact@v7

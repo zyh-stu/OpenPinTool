@@ -43,9 +43,9 @@ BIN=target/release/pin-tool packaging/package-linux.sh
 产物在 `dist/`：
 
 - `pin-tool-<版本>-uos20-x86_64.tar.gz`：绿色包，解压即可直接运行，无需 root，
-  不要求是单个可执行文件；目录内含主程序、桌面文件、图标、`install.sh` 和
-  `README-UOS.txt`。`install.sh` 只是可选的当前用户安装（复制到 `~/.local` 并改写
-  桌面文件的绝对路径）。
+  不要求是单个可执行文件；目录内含主程序、桌面文件、图标、`install.sh`、
+  `README-UOS.txt`（包内安装/卸载说明）和 `USER-MANUAL.txt`（三端共用的精简用户手册）。
+  `install.sh` 只是可选的当前用户安装（复制到 `~/.local` 并改写桌面文件的绝对路径）。
 
 ## 发布前检查
 

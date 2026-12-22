@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `DESIGN.md` | 当前行为、平台取舍、关键不变式（**事实源**） | 随代码同步更新 |
 | `README.md` | 用户使用说明（构建、快捷键、配置，仓库根目录便于 GitHub 展示） | 随用户可见行为更新 |
+| `pin-tool/packaging/USER-MANUAL.txt` | 随发布包分发的精简用户手册（三端共用唯一来源） | 随用户可见行为更新；打包脚本必须带入产物 |
 | `CHANGELOG.md` | 版本差异（Keep a Changelog） | 只追加；已发布条目仅可压缩，不改事实 |
 | `docs/pitfalls.md` | 可复用教训（现象 → 根因 → 规则） | 只追加 |
 | `docs/dev-environment.md` | 双平台工具链基线 | 换环境时更新 |
@@ -87,6 +88,8 @@
 
 1. **打包**：`pin-tool\packaging\package-windows.ps1`，产物 `pin-tool\target\pin-tool-<版本>-windows-x64.zip`。
    打包前先退出正在运行的 daemon（`target\release\pin-toolw.exe` 被占用时 cargo 无法覆盖链接产物）。
+   发布包必须带上 `packaging/USER-MANUAL.txt`（包内同名）；三个平台的打包脚本 / CI 都会校验，
+   平台专属的 `README-Windows.txt` / `README-UOS.txt` 只写本包文件、启动、校验与卸载等差异。
 2. **同步**：把 zip 解压覆盖到安装目录 **`D:\tools\pin-tool`**，
    并用包里的 `SHA256.txt` 校验 `pin-tool.exe` / `pin-toolw.exe`。
    安装目录**不带版本号**；版本号写在包内 `README-Windows.txt` 的第一行。

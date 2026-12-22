@@ -120,6 +120,16 @@ jobs:
       - name: 打绿色包
         run: BIN=target/release/pin-tool packaging/package-linux.sh
 
+      - name: 校验包内文档
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=$(ls dist/pin-tool-*-uos20-x86_64.tar.gz)
+          # 手册必须原样进包；README 仍保留版本头与 UOS 安装说明。
+          tar -tzf "$archive" | grep -q '/USER-MANUAL.txt$'
+          tar -tzf "$archive" | grep -q '/README-UOS.txt$'
+          tar -xOzf "$archive" --wildcards '*/USER-MANUAL.txt' | cmp - packaging/USER-MANUAL.txt
+
       - name: 上传 UOS 兼容包
         uses: actions/upload-artifact@v7
         with:

@@ -1,61 +1,38 @@
-﻿pin-tool（Windows 绿色版）
+﻿pin-tool（Windows x64 绿色包）
 ================================
 
 适用：Windows 10 22H2 / Windows 11，64 位（x64）
 许可：MIT（见 LICENSE）
 
-一、文件说明
-- pin-toolw.exe  日常使用入口（无控制台）。双击即常驻托盘。
-- pin-tool.exe   命令行入口。只在终端里做 capture/config/history 等操作时使用。
-两个文件必须放在同一目录，不要只复制其中一个。
+包内文件
+- pin-toolw.exe      日常使用入口（无控制台窗口）。双击后常驻托盘，默认 F1 截图、F3 贴图。
+- pin-tool.exe       命令行入口（capture / config / history / OCR 等），与 pin-toolw.exe 放在同一目录。
+- USER-MANUAL.txt    用户使用手册（精简版）：各功能用法、快捷键、OCR、配置修改与排障先看它。
+- README-Windows.txt 本文件（只说明 Windows 包的文件、启动与注意事项）。
+- SHA256.txt         两个 exe 的 SHA-256 校验值。
+- LICENSE             MIT 许可。
 
-二、首次使用
-1. 解压到任意目录（例如 D:\Tools\pin-tool）。
-2. 双击 pin-toolw.exe。托盘出现后：
-   - F1：截图
-   - F3：贴图
-3. 托盘菜单：截图 / 贴图 / 首选项… / 打开配置目录 / 退出。
+快速开始
+1. 解压到任意目录（不必安装），两个 exe 必须留在同一目录，不要只复制其中一个。
+2. 双击 pin-toolw.exe，托盘出现图标后按 F1 截图、F3 贴图。
+3. 首次运行若提示「Windows 已保护你的电脑」：程序未签名，点「更多信息」→「仍要运行」。
+   企业杀毒软件可能拦截，可加入信任/白名单或自行签名。
+4. 详细用法见 USER-MANUAL.txt；常用命令行：pin-tool.exe config、pin-tool.exe preferences。
 
-三、开机自启
-托盘右键 → 首选项… → 常规 → 勾选「开机时自动启动」。
-之后移动或重命名目录，需要重新勾选一次（首选项会提示条目过期）。
+Windows 包注意事项
+- 开机自启：托盘右键 → 首选项… → 常规 → 勾选「开机时自动启动」。
+  之后若移动或重命名本目录，需要重新勾选一次。
+- 没有显卡的远程桌面/云桌面也可运行，但界面和截图可能明显变慢。
+- 任务管理器里若看到两个 pin-toolw.exe（其中一个命令行含 __snip-worker）是正常的，它是预热进程；
+  退出托盘守护进程时会一起结束。贴图是独立进程，退出守护进程不会自动关闭已有贴图，
+  请先按 Esc / Shift+Esc 或右键关闭、销毁。
+- 校验（可选）：在包目录打开终端，运行
+    certutil -hashfile pin-tool.exe SHA256
+    certutil -hashfile pin-toolw.exe SHA256
+  将输出与 SHA256.txt 中的值对照。
 
-四、常见问题
-- 首次运行提示「Windows 已保护你的电脑」：这是 SmartScreen 对未签名程序的提示。
-  点「更多信息」→「仍要运行」。
-- F1/F3 没反应：可能被其他截图/录屏工具占用（包括**本机**运行的另一份截图工具：
-  全局热键优先于窗口焦点，远程桌面/云桌面里的按键会先被本机抢走）。
-  在首选项 → 快捷键里给一边改键，界面会显示实际生效值和错误。
-- 杀毒软件拦截：程序未做代码签名，企业环境可能禁止运行；可加入白名单或自行签名。
-- 无 GPU 的远程桌面/云桌面：程序会自动从 OpenGL 回退到 Direct3D 12（没有显卡驱动时
-  使用系统自带的 WARP 软件光栅器），界面可以正常使用，但帧率明显低于有显卡的机器。
-  发布包不包含任何第三方 OpenGL DLL。
-
-五、数据位置
-- 配置：%APPDATA%\pin-tool\config.json
-- 截图历史 / 运行时：%LOCALAPPDATA%\pin-tool\
-- 历史底图使用 Fast PNG：写入更快，但文件约比默认压缩大 2–3 倍；
-  超过 200MB 会提示，可用 `pin-tool.exe history prune --max-mb 200` 清理。
-- 任务管理器里看到两个 pin-toolw.exe（其中一个命令行含 `__snip-worker`）是正常的：
-  守护进程预热了一个截图 worker 以缩短 F1 延迟，退出守护进程后它会一起结束。
-- 删除程序不会自动删除这些数据；需要彻底清理时手动删除上述目录，
-  并在首选项里关闭开机自启。
-
-六、命令行（可选）
-在终端中使用 pin-tool.exe，例如：
-  pin-tool.exe capture --out screen.png
-  pin-tool.exe snip
-  pin-tool.exe trigger snip
-  pin-tool.exe config
-不要用 pin-toolw.exe 执行这些命令（无控制台输出）。
-
-七、校验
-SHA256.txt 含两个 exe 的哈希，可用：
-  certutil -hashfile pin-tool.exe SHA256
-对照检查。
-
-八、已知限制
-- 仅 Windows x64；未支持 ARM64。
-- Windows 10 未实机验证（代码按 Win10 API 面构建）。
-- 多显示器不同 DPI 未做 per-monitor 处理。
-- 未签名、无自动更新。
+Windows 平台范围
+- 仅支持 Windows x64；未支持 ARM64。
+- Windows 10 未实机验证（按 Windows 10 API 面构建），验收基线为 Windows 11。
+- 未签名、无自动更新；多显示器不同 DPI 未做单独的清晰度适配。
+- 数据位置、历史清理、卸载方法见 USER-MANUAL.txt。

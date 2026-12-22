@@ -598,22 +598,39 @@ impl eframe::App for PanelApp {
                 }
             }
         }
-        let window_focused = ctx.input(|i| i.viewport().focused == Some(true));
-        if window_focused {
-            self.focus_retries_left = 0;
-            self.focus_next_at = None;
-        } else if self.focus_retries_left > 0
-            && self.focus_next_at.is_some_and(|at| Instant::now() >= at)
-        {
-            self.focus_retries_left -= 1;
-            self.focus_next_at = Some(Instant::now() + Duration::from_millis(80));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            if let Some(window) = x11_own_window() {
-                x11_activate_window(window);
+        if self.focus_retries_left > 0 {
+            // X11 上没有可靠可用的 `viewport.focused`：第二次显示时 winit 可能还保留
+            // 上一次的 focused=true，导致重试被提前取消，DDE 未真正切换活动窗口。
+            // 以 X11 `_NET_ACTIVE_WINDOW == 本面板窗口` 为准确认焦点。
+            let x11 = std::env::var_os("DISPLAY").is_some();
+            let viewport_focused = ctx.input(|i| i.viewport().focused == Some(true));
+            let focus_confirmed = if x11 {
+                viewport_focused
+                    && matches!(
+                        (x11_own_window(), x11_active_window()),
+                        (Some(own), Some(active)) if own == active
+                    )
+            } else {
+                viewport_focused
+            };
+            if focus_confirmed {
+                self.focus_retries_left = 0;
+                self.focus_next_at = None;
+                crate::debug_log!("clipboard-panel: 键盘焦点已确认");
+            } else if self.focus_next_at.is_some_and(|at| Instant::now() >= at) {
+                self.focus_retries_left -= 1;
+                self.focus_next_at = Some(Instant::now() + Duration::from_millis(80));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                if let Some(window) = x11_own_window() {
+                    x11_activate_window(window);
+                }
+                if self.focus_retries_left == 0 {
+                    crate::debug_log!("clipboard-panel: 键盘焦点重试已用尽");
+                }
+                ctx.request_repaint_after(Duration::from_millis(80));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(80));
             }
-            ctx.request_repaint_after(Duration::from_millis(80));
-        } else if self.focus_retries_left > 0 {
-            ctx.request_repaint_after(Duration::from_millis(80));
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

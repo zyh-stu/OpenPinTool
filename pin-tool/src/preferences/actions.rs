@@ -389,6 +389,9 @@ mod tests {
             screencast_restore_token: Some("wayland-token".into()),
             snip_hotkey: "Ctrl+Shift+S".into(),
             paste_hotkey: "Alt+F4".into(),
+            clipboard_hotkey: "Ctrl+Alt+V".into(),
+            clipboard_history_enabled: false,
+            clipboard_max_items: 123,
             quick_save_path_hotkey: "Ctrl+Alt+B".into(),
             hotkey_backend: "gnome-custom".into(),
             ocr_api_key: "test-key.1234".into(),
@@ -988,6 +991,7 @@ mod tests {
                 error: error.map(str::to_string),
             },
             paste: ActionStatus::default(),
+            clipboard: ActionStatus::default(),
             updated: 1,
         }
     }

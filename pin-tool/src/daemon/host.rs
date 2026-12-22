@@ -305,13 +305,18 @@ fn windows_host_loop(
                     let actual = [
                         registered.snip.as_ref().map(|slot| slot.hotkey),
                         registered.paste.as_ref().map(|slot| slot.hotkey),
+                        None,
                     ];
                     let decision =
                         crate::hotkey_runtime::decide_with_actual(&config, actual, &latest);
                     config = latest;
                     match decision {
                         crate::hotkey_runtime::RebindDecision::Unchanged => {}
-                        crate::hotkey_runtime::RebindDecision::Rebind { snip, paste } => {
+                        crate::hotkey_runtime::RebindDecision::Rebind {
+                            snip,
+                            paste,
+                            clipboard: _,
+                        } => {
                             // 目标按动作取自 `decide`：`target: None` 表示「沿用当前
                             // 绑定」，绝不能重新 `resolve(config)`，否则配置非法时会把
                             // 正在生效的自定义键换成默认 F1/F3（DMN-2）。
@@ -1097,7 +1102,7 @@ mod windows_hotkey_tests {
             snip_hotkey: "Ctrl+多媒体键".into(),
             ..old.clone()
         };
-        let crate::hotkey_runtime::RebindDecision::Rebind { snip, paste } =
+        let crate::hotkey_runtime::RebindDecision::Rebind { snip, paste, .. } =
             crate::hotkey_runtime::decide(&old, &new)
         else {
             panic!("热键字段变了必须进入重绑分支");
@@ -1169,6 +1174,9 @@ impl LinuxHost {
         // 失败原因写进运行时状态文件供首选项展示。
         let hotkeys = super::hotkeys::Controller::start(tx.clone(), config);
         super::hotkeys::spawn_config_watcher(tx.clone(), config);
+        // UOS/X11 与 Ubuntu/XWayland 都通过 XFixes 事件监听 CLIPBOARD；
+        // 失败不阻止守护进程启动，原因写进运行时状态供首选项展示。
+        crate::clipboard_history::spawn_watcher();
 
         Self {
             tx,
@@ -1201,6 +1209,8 @@ impl Host for LinuxHost {
     fn shutdown(&mut self) {
         // 干净退出时删除状态文件，避免首选项展示上一次的「当前实际」。
         self.hotkeys.shutdown();
+        crate::clipboard_history::shutdown_panel();
+        crate::clipboard_history::remove_capture_status();
     }
 }
 

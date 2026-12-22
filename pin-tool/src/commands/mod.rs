@@ -3,6 +3,7 @@
 use anyhow::Result;
 
 pub(crate) mod capture;
+pub(crate) mod clipboard;
 pub(crate) mod history;
 pub(crate) mod images;
 pub(crate) mod ocr;

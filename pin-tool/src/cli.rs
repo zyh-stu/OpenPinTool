@@ -44,6 +44,26 @@ impl Output {
 pub(crate) enum TriggerAction {
     Snip,
     Paste,
+    Clipboard,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ClipboardAction {
+    /// List clipboard history entries (newest first) as `<id>\t<preview>`.
+    List,
+    /// Write the raw content of one entry to stdout.
+    Decode {
+        /// Entry id from `clipboard list`.
+        id: u64,
+    },
+    /// Delete entries by id.
+    Delete {
+        /// One or more ids from `clipboard list`.
+        #[arg(required = true)]
+        ids: Vec<u64>,
+    },
+    /// Delete all clipboard history entries.
+    Clear,
 }
 
 #[derive(Parser)]
@@ -152,6 +172,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: HistoryAction,
     },
+    /// 管理剪贴板历史（Linux 扩展）：list / decode / delete / clear。
+    Clipboard {
+        #[command(subcommand)]
+        action: ClipboardAction,
+    },
     /// 内部命令：把动作转给正在运行的守护进程（GNOME 自定义快捷键使用）。
     #[command(name = "trigger", hide = true)]
     Trigger {
@@ -177,6 +202,9 @@ pub(crate) enum Command {
     /// 内部命令（Linux）：长命持有文本剪贴板，直到被新内容覆盖。
     #[command(name = "__clipboard-text", hide = true)]
     InternalClipboardText,
+    /// 内部命令：剪贴板历史面板（单实例常驻窗口）。
+    #[command(name = "__clipboard-panel", hide = true)]
+    InternalClipboardPanel,
     #[command(name = "__pin", hide = true)]
     InternalPin {
         #[arg(long)]

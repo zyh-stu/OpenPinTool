@@ -336,7 +336,7 @@ fn worker(
     started.store(true, Ordering::SeqCst);
     let _ = ready_tx.send(Ok(()));
 
-    let mut grabbed: [Option<Grabbed>; 2] = [None, None];
+    let mut grabbed: [Option<Grabbed>; 3] = [None, None, None];
     loop {
         // 先排空事件，再收命令；事件处理中只读 grabbed，避免与注册互相借冲突。
         let mut events = Vec::new();
@@ -404,7 +404,7 @@ fn enable_detectable_autorepeat(conn: &RustConnection) -> Result<(), String> {
 }
 
 /// 处理一批 X 事件；成对同时间戳的 Release+Press 是 XKB 自动重复，跳过它。
-fn process_events(events: &[Event], grabbed: &mut [Option<Grabbed>; 2], tx: &Sender<Command>) {
+fn process_events(events: &[Event], grabbed: &mut [Option<Grabbed>; 3], tx: &Sender<Command>) {
     let full_mask = KeyButMask::CONTROL | KeyButMask::SHIFT | KeyButMask::MOD4 | KeyButMask::MOD1;
     let mut i = 0;
     while i < events.len() {
@@ -426,10 +426,10 @@ fn process_events(events: &[Event], grabbed: &mut [Option<Grabbed>; 2], tx: &Sen
                     if entry.keycode == event.detail && entry.mods == event_mods {
                         if !entry.pressed {
                             entry.pressed = true;
-                            let command = if slot == 0 {
-                                Command::Snip
-                            } else {
-                                Command::Paste
+                            let command = match slot {
+                                0 => Command::Snip,
+                                1 => Command::Paste,
+                                _ => Command::ClipboardHistory,
                             };
                             let _ = tx.send(command);
                         }
@@ -455,7 +455,7 @@ fn process_events(events: &[Event], grabbed: &mut [Option<Grabbed>; 2], tx: &Sen
 fn register_hotkey(
     conn: &RustConnection,
     root: Window,
-    grabbed: &mut [Option<Grabbed>; 2],
+    grabbed: &mut [Option<Grabbed>; 3],
     slot: usize,
     hotkey: Hotkey,
 ) -> Result<(), String> {
@@ -538,7 +538,7 @@ fn release_masks(
 fn unregister_slot(
     conn: &RustConnection,
     root: Window,
-    grabbed: &mut [Option<Grabbed>; 2],
+    grabbed: &mut [Option<Grabbed>; 3],
     slot: usize,
 ) {
     let Some(entry) = grabbed.get_mut(slot).and_then(Option::take) else {
@@ -548,7 +548,7 @@ fn unregister_slot(
     release_masks(conn, root, entry.keycode, entry.mods, &done);
 }
 
-fn unregister_all(conn: &RustConnection, root: Window, grabbed: &mut [Option<Grabbed>; 2]) {
+fn unregister_all(conn: &RustConnection, root: Window, grabbed: &mut [Option<Grabbed>; 3]) {
     for slot in 0..grabbed.len() {
         unregister_slot(conn, root, grabbed, slot);
     }
@@ -556,10 +556,10 @@ fn unregister_all(conn: &RustConnection, root: Window, grabbed: &mut [Option<Gra
 
 pub(in crate::daemon) struct X11 {
     grabber: Grabber,
-    current: [Option<Binding>; 2],
+    current: [Option<Binding>; 3],
     config: Config,
     /// 未生效动作最近一次失败原因；重绑另一个动作时不能把它清成 `None`（L29）。
-    last_errors: [Option<String>; 2],
+    last_errors: [Option<String>; 3],
 }
 
 impl X11 {
@@ -571,16 +571,17 @@ impl X11 {
 
         let mut controller = Self {
             grabber,
-            current: [None, None],
+            current: [None, None, None],
             config: config.clone(),
-            last_errors: [None, None],
+            last_errors: [None, None, None],
         };
 
         let resolved = resolve(config);
-        let mut mapping_errors = [None, None];
+        let mut mapping_errors: [Option<String>; 3] = [None, None, None];
         let desired = [
             desired_binding(Some(resolved.snip), None, &mut mapping_errors[0]),
             desired_binding(Some(resolved.paste), None, &mut mapping_errors[1]),
+            desired_binding(Some(resolved.clipboard), None, &mut mapping_errors[2]),
         ];
         let outcomes = controller.bind_desired(desired, mapping_errors);
         if let Some(error) = outcomes.iter().find_map(|outcome| outcome.error.as_ref()) {
@@ -592,6 +593,7 @@ impl X11 {
             config,
             merge_outcome(outcomes[0].clone(), resolved.snip_error.clone()),
             merge_outcome(outcomes[1].clone(), resolved.paste_error.clone()),
+            merge_outcome(outcomes[2].clone(), resolved.clipboard_error.clone()),
         );
         Ok(controller)
     }
@@ -605,16 +607,19 @@ impl X11 {
         let actual = [
             self.current[0].as_ref().map(|binding| binding.model),
             self.current[1].as_ref().map(|binding| binding.model),
+            self.current[2].as_ref().map(|binding| binding.model),
         ];
-        let RebindDecision::Rebind { snip, paste } = decide_with_actual(&self.config, actual, new)
+        let RebindDecision::Rebind { snip, paste, clipboard } =
+            decide_with_actual(&self.config, actual, new)
         else {
             return;
         };
 
-        let mut mapping_errors = [None, None];
+        let mut mapping_errors: [Option<String>; 3] = [None, None, None];
         let desired = [
             desired_binding(snip.target, self.current[0], &mut mapping_errors[0]),
             desired_binding(paste.target, self.current[1], &mut mapping_errors[1]),
+            desired_binding(clipboard.target, self.current[2], &mut mapping_errors[2]),
         ];
         let outcomes = self.bind_desired(desired, mapping_errors);
 
@@ -623,6 +628,7 @@ impl X11 {
             new,
             merge_outcome(outcomes[0].clone(), snip.error),
             merge_outcome(outcomes[1].clone(), paste.error),
+            merge_outcome(outcomes[2].clone(), clipboard.error),
         );
         self.config = new.clone();
     }
@@ -630,9 +636,9 @@ impl X11 {
     /// 首次绑定与失败回滚都走这里，保证「旧键已解绑、新键要么全上要么回滚」。
     fn bind_desired(
         &mut self,
-        desired: [Option<Binding>; 2],
-        mut errors: [Option<String>; 2],
-    ) -> [Outcome; 2] {
+        desired: [Option<Binding>; 3],
+        mut errors: [Option<String>; 3],
+    ) -> [Outcome; 3] {
         if desired == self.current {
             return self.current_outcomes(errors);
         }
@@ -641,7 +647,7 @@ impl X11 {
             self.grabber.unregister(slot);
         }
 
-        let mut registered: [Option<Binding>; 2] = [None, None];
+        let mut registered: [Option<Binding>; 3] = [None, None, None];
         for (slot, binding) in desired.iter().enumerate() {
             let Some(binding) = binding else { continue };
             if let Err(err) = self.grabber.register(slot, binding.model) {
@@ -666,7 +672,7 @@ impl X11 {
             self.grabber.unregister(slot);
         }
         let previous = self.current;
-        let mut restored: [Option<Binding>; 2] = [None, None];
+        let mut restored: [Option<Binding>; 3] = [None, None, None];
         for (slot, binding) in previous.iter().enumerate() {
             let Some(binding) = binding else { continue };
             match self.grabber.register(slot, binding.model) {
@@ -689,7 +695,7 @@ impl X11 {
         self.current_outcomes(errors)
     }
 
-    fn current_outcomes(&mut self, mut errors: [Option<String>; 2]) -> [Outcome; 2] {
+    fn current_outcomes(&mut self, mut errors: [Option<String>; 3]) -> [Outcome; 3] {
         for ((current, error), last) in self
             .current
             .iter()
@@ -711,6 +717,10 @@ impl X11 {
                 actual: self.current[1].map(Binding::label),
                 error: errors[1].clone(),
             },
+            Outcome {
+                actual: self.current[2].map(Binding::label),
+                error: errors[2].clone(),
+            },
         ]
     }
 
@@ -718,7 +728,7 @@ impl X11 {
         for slot in 0..self.current.len() {
             self.grabber.unregister(slot);
         }
-        self.current = [None, None];
+        self.current = [None, None, None];
         // `Grabber::drop` 会通知线程退出并 join；连接关闭后 X server 自动释放 grab。
     }
 }

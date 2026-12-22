@@ -103,6 +103,26 @@ bash packaging/verify-linux.sh
 - [ ] OCR 结果窗启动失败时截图仍进历史，可按 `.` 回放；`pin-tool ocr 用户文件.png`
       结束后源文件必须仍然存在（只有内部 `--ephemeral` 调用会删临时图）。
 
+### 2.8 剪贴板历史（扩展，UOS 20 优先 + Ubuntu）
+
+- [ ] UOS 20（X11/DDE）：`pin-tool --debug` 常驻后复制一段中文文本与一张截图，
+      `pin-tool clipboard list` 出现对应条目（图片预览为 `[[ binary data ... png WxH ]]`），
+      重复复制同一内容只提前不新增；首选项「剪贴板历史」显示「后台监听中」。
+- [ ] UOS 20：按 `Alt+V` 打开面板，鼠标所在显示器工作区居中、任务栏无新图标；
+      搜索框可切换/输入中文（fcitx/ibus），↑↓ 选择，右侧预览文本/图片，Enter 或双击后
+      面板隐藏，在终端/文本框 Ctrl+V 粘到正确内容；搜索框为空时 Delete 删除选中项。
+- [ ] UOS 20：托盘右键「剪贴板历史」与 `Alt+V` 打开同一面板；再次 `Alt+V` 切换关闭；
+      首选项改绑剪贴板热键保存后约 1 秒生效，旧键失效，`hotkeys.json.clipboard.actual` 一致；
+      与截图/贴图配成同一个键时首选项拒绝保存。
+- [ ] 容量/清理：首选项把最大条数改为较小值，复制超过后最旧条目被淘汰；
+      清空按钮确认后 `pin-tool clipboard list` 为空且 `~/.local/share/pin-tool/clipboard-history/blobs/` 无残留；
+      目录权限为 0600/0700。
+- [ ] Ubuntu GNOME Wayland（有 XWayland）：复制的文字/图片能入历史，面板以 XWayland 居中显示，
+      关闭后输入法状态恢复正常；禁用 XWayland（仅 Wayland 会话）时首选项显示监听不可用原因，
+      已有历史仍能打开并写回剪贴板；不出现每秒轮询打断输入法的情况。
+- [ ] 敏感标记：用设置 `x-kde-passwordManagerHint` 的应用复制内容不入历史；
+      关闭首选项「启用记录」后继续复制不新增，重新开启后恢复记录。
+
 ## 3. 记录与收尾
 
 - 在 `CHANGELOG.md` 的 `[未发布]` 修复项末尾写清：

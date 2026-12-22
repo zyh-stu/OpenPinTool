@@ -13,6 +13,7 @@ mod brand;
 mod capture;
 mod cli;
 mod clipboard;
+mod clipboard_history;
 mod commands;
 mod config;
 mod daemon;
@@ -105,12 +106,14 @@ fn run() -> Result<()> {
         Command::Config => commands::print_config(),
         Command::Preferences => preferences::run(),
         Command::History { action } => commands::history::run(action),
+        Command::Clipboard { action } => commands::clipboard::run(action),
         Command::Trigger { action } => {
             // 自定义快捷键执行的命令不能弹桌面通知：daemon 没运行时按 F1 只会
             // 在日志里留一行，而不是每次按键都弹一个错误气泡。
             let trigger = match action {
                 cli::TriggerAction::Snip => daemon::Trigger::Snip,
                 cli::TriggerAction::Paste => daemon::Trigger::Paste,
+                cli::TriggerAction::Clipboard => daemon::Trigger::ClipboardHistory,
             };
             if let Err(err) = daemon::trigger(trigger) {
                 eprintln!("pin-tool: {err:#}");
@@ -125,6 +128,16 @@ fn run() -> Result<()> {
         Command::InternalSnipWorker => commands::snip::run_worker(),
         Command::InternalClipboardImage => clipboard::serve_image_owner(),
         Command::InternalClipboardText => clipboard::serve_text_owner(),
+        Command::InternalClipboardPanel => {
+            #[cfg(target_os = "linux")]
+            {
+                clipboard_history::run_panel()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                anyhow::bail!("剪贴板历史面板目前仅支持 Linux")
+            }
+        }
         Command::InternalPin {
             file,
             x,

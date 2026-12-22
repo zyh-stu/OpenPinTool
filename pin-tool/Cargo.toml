@@ -1,6 +1,6 @@
 [package]
 name = "pin-tool"
-version = "1.0.4"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Cross-platform screenshot and pin-to-screen tool"
@@ -55,7 +55,7 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 # XWayland 上按像素设置输入区域（洞透明 + 鼠标穿透）。只用于 pin 窗口，
 # 原生 Wayland 后端不使用；纯 Rust，不引入 C 依赖。
-x11rb = { version = "0.13", features = ["shape", "xkb"] }
+x11rb = { version = "0.13", features = ["shape", "xkb", "xfixes"] }
 # 取真实窗口句柄（X11/XWayland）用于设置 SHAPE 输入区域；eframe 已依赖同版本。
 raw-window-handle = "0.6"
 

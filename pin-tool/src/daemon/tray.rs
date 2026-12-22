@@ -113,6 +113,12 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
+            StandardItem {
+                label: "剪贴板历史".into(),
+                activate: send(self.tx.clone(), Command::ClipboardHistory),
+                ..Default::default()
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "首选项…".into(),

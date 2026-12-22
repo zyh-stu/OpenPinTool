@@ -5,10 +5,18 @@
 
 ## [未发布]
 
+### 新增
+
+- **剪贴板历史（扩展，仅 Linux：UOS 20 / Ubuntu）**：守护进程用 XFixes 事件记录复制的纯文本与图片，SHA-256 去重/提前，默认 500 条、200MB、单条 50MB（超大图片可只退记纯链接）；带标准敏感标记的条目跳过。
+- 内置剪贴板历史面板（`Alt+V`，首选项可改绑；托盘「剪贴板历史」同入口）：子串搜索、文本/图片预览、Enter/双击写回剪贴板、删除；UOS/X11 原生居中并跳过任务栏，Ubuntu Wayland 经 XWayland，关闭时恢复 GNOME 输入源。
+- 首选项新增「剪贴板历史」分组（启用开关、最大条数、监听状态/错误、清空确认）；新增 CLI `pin-tool clipboard list / decode / delete / clear`；配置新增 `clipboard_hotkey` / `clipboard_history_enabled` / `clipboard_max_items`。
+
 ### 修复
 
 - **Linux 文本剪贴板**：`Ctrl+B` 复制的图片路径等文本在 Ubuntu GNOME Wayland 的网页（Edge 等原生 Wayland 浏览器）中无法 `Ctrl+V`；X11/XWayland 文本拥有者补齐 `text/plain` 等标准 target。
 - **历史底图命名**：并发写入时在底图 ID 中加入进程内序号，避免同一时刻生成相同文件名、导致回放按底图去重后少一条记录（Windows 时钟精度较低时可能触发）。
+
+> 验证范围：仅完成本机 `cargo test`（659 passed）与 `cargo check --all-targets`；UOS 20 / Ubuntu 的 XFixes 监听、Alt+V 注册、面板搜索/输入法/复制/删除、托盘入口、输入源恢复与跨重启持久化均**未实机验证**，需按 `docs/linux-verification.md` 手动回归。
 
 > 验证范围：Ubuntu 自动检查 648 passed（clippy 2 条历史警告）并部署 1.0.4，用户实机确认 Edge 网页 `Ctrl+V` 已恢复；UOS 20、Windows 10/11 已部署 1.0.4（Windows 确认进程/热键/启动日志；UOS VM 停在登录界面，热键待登录后注册）。
 

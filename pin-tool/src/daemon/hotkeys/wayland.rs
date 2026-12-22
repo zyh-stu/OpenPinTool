@@ -270,7 +270,11 @@ async fn portal_loop(
     let mut desired = resolve(&current);
     // 热键决策的基准：系统里实际生效的键。绑定成功后更新；失败时保持旧值
     // （失败路径会尽量保留或恢复旧绑定）。
-    let mut actual: [Option<Hotkey>; 2] = [Some(desired.snip), Some(desired.paste)];
+    let mut actual: [Option<Hotkey>; 3] = [
+        Some(desired.snip),
+        Some(desired.paste),
+        Some(desired.clipboard),
+    ];
     // 上一组真正建立过会话的组合键，用于新键绑定失败时恢复。
     let mut last_working: Option<Resolved> = None;
     // 绑定失败与会话被系统结束分别计数：两者的成因不同，混用会让「偶发重建」
@@ -384,13 +388,18 @@ async fn portal_loop(
             return Ok(());
         }
         last_working = Some(desired.clone());
-        actual = [Some(desired.snip), Some(desired.paste)];
+        actual = [
+            Some(desired.snip),
+            Some(desired.paste),
+            Some(desired.clipboard),
+        ];
         bind_failures.reset();
         let bound_at = Instant::now();
         publish(
             &current,
             desired.snip_error.clone().or(note.clone()),
             desired.paste_error.clone().or(note.clone()),
+            desired.clipboard_error.clone().or(note.clone()),
             actuals.clone(),
         );
 
@@ -451,7 +460,10 @@ async fn portal_loop(
                     let (next_config, next_desired) = apply_reload(&current, &desired, actual, next);
                     // 只比较绑定本身：配置写错时 error 会变，但键位没变，
                     // 不值得为一条错误信息弹一次 Wayland 授权框。
-                    if next_desired.snip == desired.snip && next_desired.paste == desired.paste {
+                    if next_desired.snip == desired.snip
+                        && next_desired.paste == desired.paste
+                        && next_desired.clipboard == desired.clipboard
+                    {
                         // 绑定不变：只刷新状态里的 configured/error，
                         // 继续使用当前会话，避免无谓的重新授权。
                         current = next_config;
@@ -459,6 +471,7 @@ async fn portal_loop(
                             &current,
                             next_desired.snip_error.clone(),
                             next_desired.paste_error.clone(),
+                            next_desired.clipboard_error.clone(),
                             actuals.clone(),
                         );
                         // 键位没变也要更新基准：否则之后会话被重建时会拿旧
@@ -483,8 +496,8 @@ async fn portal_loop(
 struct Bound {
     session: Session<GlobalShortcuts>,
     activated: ActivatedStream,
-    /// portal 返回的实际 trigger（按 snip/paste）。
-    actuals: [Option<String>; 2],
+    /// portal 返回的实际 trigger（按 snip/paste/clipboard）。
+    actuals: [Option<String>; 3],
     /// 本次是从失败的新键回退到上一组时，要一并写进状态的说明。
     note: Option<String>,
 }
@@ -505,9 +518,12 @@ async fn bind_bounded(
 ) -> Result<Bound, String> {
     let snip_trigger = desired.snip.portal_trigger();
     let paste_trigger = desired.paste.portal_trigger();
+    let clipboard_trigger = desired.clipboard.portal_trigger();
     let shortcuts = [
         NewShortcut::new("snip", "截图").preferred_trigger(snip_trigger.as_str()),
         NewShortcut::new("paste", "贴图").preferred_trigger(paste_trigger.as_str()),
+        NewShortcut::new("clipboard", "剪贴板历史")
+            .preferred_trigger(clipboard_trigger.as_str()),
     ];
 
     let proxy = tokio::time::timeout(
@@ -614,19 +630,20 @@ async fn bind_on_session(
     proxy: &GlobalShortcuts,
     session: &Session<GlobalShortcuts>,
     shortcuts: &[NewShortcut],
-) -> Result<(ActivatedStream, [Option<String>; 2]), String> {
+ ) -> Result<(ActivatedStream, [Option<String>; 3]), String> {
     let request = proxy
         .bind_shortcuts(session, shortcuts, None, Default::default())
         .await
         .map_err(|err| err.to_string())?;
     let bound = request.response().map_err(|err| err.to_string())?;
 
-    let mut actuals = [None, None];
+    let mut actuals = [None, None, None];
     for shortcut in bound.shortcuts() {
         let description = Some(shortcut.trigger_description().to_string());
         match shortcut.id() {
             "snip" => actuals[0] = description,
             "paste" => actuals[1] = description,
+            "clipboard" => actuals[2] = description,
             _ => {}
         }
     }
@@ -663,6 +680,9 @@ async fn serve(
                 }
                 "paste" => {
                     let _ = tx.send(Command::Paste);
+                }
+                "clipboard" => {
+                    let _ = tx.send(Command::ClipboardHistory);
                 }
                 _ => {}
             },
@@ -716,23 +736,34 @@ async fn wait_without_session(rx: &Receiver<Message>, shutdown: &AtomicBool) -> 
 fn apply_reload(
     current: &Config,
     desired: &Resolved,
-    actual: [Option<Hotkey>; 2],
+    actual: [Option<Hotkey>; 3],
     next: Config,
 ) -> (Config, Resolved) {
     let resolved = match decide_with_actual(current, actual, &next) {
         // 仅非热键字段变化：更新配置快照，不重新建立会话。
         RebindDecision::Unchanged => desired.clone(),
-        RebindDecision::Rebind { snip, paste } => apply_decisions(desired, &snip, &paste),
+        RebindDecision::Rebind {
+            snip,
+            paste,
+            clipboard,
+        } => apply_decisions(desired, &snip, &paste, &clipboard),
     };
     (next, resolved)
 }
 
-fn apply_decisions(current: &Resolved, snip: &ActionDecision, paste: &ActionDecision) -> Resolved {
+fn apply_decisions(
+    current: &Resolved,
+    snip: &ActionDecision,
+    paste: &ActionDecision,
+    clipboard: &ActionDecision,
+) -> Resolved {
     Resolved {
         snip: snip.target.unwrap_or(current.snip),
         paste: paste.target.unwrap_or(current.paste),
+        clipboard: clipboard.target.unwrap_or(current.clipboard),
         snip_error: snip.error.clone(),
         paste_error: paste.error.clone(),
+        clipboard_error: clipboard.error.clone(),
     }
 }
 
@@ -740,7 +771,8 @@ fn publish(
     config: &Config,
     snip_error: Option<String>,
     paste_error: Option<String>,
-    actuals: [Option<String>; 2],
+    clipboard_error: Option<String>,
+    actuals: [Option<String>; 3],
 ) {
     super::publish(
         Backend::Wayland,
@@ -759,11 +791,18 @@ fn publish(
             },
             paste_error,
         ),
+        merge_outcome(
+            Outcome {
+                actual: actuals[2].clone(),
+                error: actuals_error(&actuals, 2),
+            },
+            clipboard_error,
+        ),
     );
 }
 
 /// portal 没有返回某个动作的绑定：视为该动作不可用，而不是静默当成成功。
-fn actuals_error(actuals: &[Option<String>; 2], slot: usize) -> Option<String> {
+fn actuals_error(actuals: &[Option<String>; 3], slot: usize) -> Option<String> {
     actuals[slot]
         .is_none()
         .then(|| "portal 未返回该动作的实际键位".to_string())
@@ -775,12 +814,13 @@ fn publish_errors(config: &Config, desired: &Resolved, error: &str) {
         config,
         merge_outcome(Outcome::failed(error), desired.snip_error.clone()),
         merge_outcome(Outcome::failed(error), desired.paste_error.clone()),
+        merge_outcome(Outcome::failed(error), desired.clipboard_error.clone()),
     );
 }
 
 fn publish_unavailable(config: &Config, error: &str, backend: Backend) {
     let outcome = Outcome::failed(error);
-    super::publish(backend, config, outcome.clone(), outcome);
+    super::publish(backend, config, outcome.clone(), outcome.clone(), outcome);
 }
 
 #[cfg(test)]
@@ -795,7 +835,7 @@ mod tests {
 
         let mut next = base.clone();
         next.quick_save_dir = PathBuf::from("/tmp/elsewhere");
-        let (config, after) = apply_reload(&base, &desired, [None, None], next);
+        let (config, after) = apply_reload(&base, &desired, [None, None, None], next);
 
         // 目录变化不需要重建 portal 会话（否则 Wayland 会反复弹授权框）。
         assert_eq!(after.snip, desired.snip);
@@ -810,7 +850,7 @@ mod tests {
 
         let mut next = base.clone();
         next.snip_hotkey = "Ctrl+多媒体键".into();
-        let (_, after) = apply_reload(&base, &desired, [None, None], next);
+        let (_, after) = apply_reload(&base, &desired, [None, None, None], next);
 
         // 键位不变 → 不重建会话；错误仍要写进状态供首选项展示。
         assert_eq!(after.snip, desired.snip);
@@ -826,7 +866,7 @@ mod tests {
 
         let mut next = base.clone();
         next.snip_hotkey = "Ctrl+Shift+F9".into();
-        let (_, after) = apply_reload(&base, &desired, [None, None], next);
+        let (_, after) = apply_reload(&base, &desired, [None, None, None], next);
 
         assert_eq!(after.snip.format(), "Ctrl+Shift+F9");
         assert_eq!(after.paste, desired.paste);

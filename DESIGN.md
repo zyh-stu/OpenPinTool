@@ -12,7 +12,7 @@
 | 实现 | `pin-tool/`（Rust 2021） |
 | 产物 | 单个可执行文件 + 托盘/热键守护进程 + 独立贴图窗口进程 |
 | 交互语言 | 中文 |
-| 全局热键 | 两个动作：截图 / 贴图（默认 `F1` / `F3`，可在首选项改绑；不能新增动作） |
+| 全局热键 | 三个动作：截图 / 贴图 / 剪贴板历史（默认 `F1` / `F3` / `Alt+V`，可在首选项改绑；后者为 Linux 扩展） |
 | 界面内快捷键 | 截图覆盖层内「快速保存并复制路径」默认 `Ctrl+B`（配置字段 `quick_save_path_hotkey`，首选项可改绑；不是全局热键，不新增工具栏按钮） |
 | 配置入口 | 托盘「首选项…」或 `pin-tool preferences`（中文 GUI）；`config` 打印配置路径与 JSON（凭据打码） |
 
@@ -32,6 +32,7 @@ Windows 上窗口置顶、1:1 像素显示都由 Win32 直接保证；
 | 抓屏 | `xcap` 0.4 | X11 / Windows / macOS / wlroots 的多屏抓取 |
 | 图像 | `image` 0.25、`ab_glyph` 0.2 | PNG 编解码、文字光栅化 |
 | 剪贴板 | `arboard` 3 | RGBA 图片 / 文本 |
+| 剪贴板历史监听（Linux） | `x11rb` 0.13（`xfixes` feature） | XFixes 事件监听 `CLIPBOARD`，不引入外部 `wl-paste` |
 | CLI | `clap` 4 | 子命令与参数 |
 | 配置 | `serde` / `serde_json` | `~/.config/pin-tool/config.json` |
 | 托盘 | `ksni` 0.3（`blocking`） | 纯 DBus 的 StatusNotifierItem，自绘图标 |
@@ -102,6 +103,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | `capture/` | 抓屏：`mod`（多屏拼合）、`portal`、`pipewire`、`display`（缩放/时间戳）、`region`（Windows GDI 选区 `BitBlt`，供滚动采样复用） |
 | `daemon/` | 常驻：`mod`（单实例/路由）、`host`（平台事件循环）、`ipc` / `ipc_windows`（命令通道）、`protocol`、`tray`、`snip_worker`（预热截图 worker 池）、`hotkeys/`（`mod` 控制器、`x11`、`wayland`、`gnome`） |
 | `preferences/` | 首选项：`mod`（入口）、`draft`（配置↔草稿、校验、恢复默认）、`actions`（保存/自启事务/热键状态展示）、`window`（egui 窗口） |
+| `clipboard_history/` | 剪贴板历史扩展（仅 Linux 启用）：`store`（索引/内容文件/去重/容量）、`hash`（SHA-256）、`capture`（XFixes 事件监听与敏感标记过滤）、`panel`（内置面板与单实例控制 socket） |
 | `history/` | 截图历史：`mod`（记录/回放/裁剪，`Area.replayable` / `Area.tall`）、`index`（schema/锁/损坏恢复）、`images`（底图目录的安全路径、枚举与回收）、`tests`（集成测试，仅测试构建） |
 | `platform/` | 会话探测（Wayland/进程存活/可执行文件）、Windows 前台窗口记录与恢复、`wayland_parent`、`win_event`（Win32 本地命名事件的创建/打开/置位/关闭） |
 | `model/` | 标注模型：`mod`（Tool/Shape/render）、`raster`（描边/箭头/马赛克）、`text`（字体/度量/文本图片） |
@@ -575,7 +577,8 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   保存原子写 `config.json`，目录字段展开 `~` 并 `create_dir_all`；保存/点击自启都确保
   app id 条目，`autostart` 与 desktop 文件双写、以文件状态为准（详见 4.6）。
 - **全局热键**：
-  - 配置字段 `snip_hotkey` / `paste_hotkey`，默认 `F1` / `F3`；只有这两个动作。
+  - 配置字段 `snip_hotkey` / `paste_hotkey` / `clipboard_hotkey`，默认 `F1` / `F3` / `Alt+V`；共三个动作。
+    第三动作只调用 `clipboard_history::toggle_panel` 打开/切换面板，不改变截图/贴图路径。
   - 后端由 `hotkey_backend` 选择：`auto`（默认）在 GNOME 上用系统自定义快捷键
     （`gsettings` 的 `custom-keybindings`，命令为 `pin-tool trigger snip|paste`；
     每次 `gsettings` 调用有 2 秒超时并终止挂起子进程，首次超时后 30 秒内快速失败；
@@ -592,9 +595,9 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
     5s→10s→20s→40s→60s 退避重试，连续 6 次后暂停；用户明确拒绝授权不自动重试，
     免得反复弹框。系统结束 Activated 流后同样按该退避重建，会话健康存活 60s 才清零
     失败计数。退出仍只等 portal `Close` 2s（整体约 2.5s），原因写进 `hotkeys.json`。
-  - 两个动作配成同一个键时按冲突处理：启动时各自退回默认键、在 `hotkeys.json` 各写一条
-    按动作定位的错误；运行期改键撞车则两个动作都保留旧绑定并各写冲突原因。绝不写出
-    两条同 accelerator 的 GSD 条目，也不会两个动作都显示成功。
+  - 任意两个动作配成同一个键时按冲突处理：启动时冲突动作各自退回默认键、在 `hotkeys.json`
+    各写一条按动作定位的错误；运行期改键撞车则相关动作都保留旧绑定并各写冲突原因。绝不写出
+    两条同 accelerator 的 GSD 条目，也不会冲突动作都显示成功。
   - GNOME 自定义快捷键启动失败回退到 portal/X11 时，控制器单独记录「配置期望的后端」：
     同一配置不再重建回退后的会话（避免重复弹授权框）；只有显式改后端或改回
     `gnome-custom`/`auto` 才重新尝试自定义快捷键。
@@ -607,7 +610,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
     预热失败（开机自启早期 fork/exec 偶发失败）会按 0.5s→1s→2s→… 退避重试，
     封顶 10s，直到 worker 入槽或通道里已有 worker；失败原因无条件写 stderr
     （Linux 进 journald），因为开机自启不带 `--debug`。
-  - 启动时配置非法则退回默认 F1/F3；运行期改键非法则保留旧绑定，错误都写进 `hotkeys.json`。
+  - 启动时配置非法则按动作退回默认 F1/F3/Alt+V；运行期改键非法则保留旧绑定，错误都写进 `hotkeys.json`。
   - `Key` → X11 `Code` 映射返回 `Option`：无法映射的值在注册前形成按动作定位的错误，
     不再回退到 KeyZ/Digit9/F24；注册失败时 `actual` 与文案引用**上一组实际生效**的键位。
   - 首选项在守护进程运行时显示 `hotkeys.json` 的 `updated`（「最近上报：N 分钟前」）；
@@ -717,6 +720,51 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 - **CLI**：`pin-tool ocr <图片>`，stdout 只有正文，退出码 0/2/3/4/5；
   与界面共用同一套锁与重试。
 
+### 4.6 剪贴板历史（扩展，仅 Linux：UOS 20 / Ubuntu）
+
+- **范围**：Linux 版（UOS 20 与 Ubuntu）提供；Windows/macOS 不编译监听与面板代码。扩展代码独立于
+  `snip/`、`pin/`、`capture/` 主链路；daemon 启动时在热键控制器之后单独 spawn 监听线程，崩溃/失败
+  只写状态文件，不影响托盘、截图与贴图。
+- **配置**：`clipboard_hotkey`（默认 `Alt+V`）、`clipboard_history_enabled`（默认 `true`）、
+  `clipboard_max_items`（默认 500，校验范围 1–5000）。首选项「剪贴板历史」区提供启用开关、
+  最大条数、监听状态/错误与清空确认；首选项「快捷键」新增第三行并显示 `hotkeys.json` 的
+  `clipboard.configured/actual/error`。
+- **事件捕获**：`clipboard_history::capture` 连接 X11，要求 XFixes 扩展，对 root 的 `CLIPBOARD`
+  做 `select_selection_input`（`SET_SELECTION_OWNER | SELECTION_WINDOW_DESTROY |
+  SELECTION_CLIENT_CLOSE`），等待 `XfixesSelectionNotify`（`owner != NONE`）后固定
+  延迟 120ms 再读取；空闲时阻塞在 X 连接上，不轮询。UOS X11 直接连接 Xorg；Ubuntu GNOME Wayland
+  依赖 XWayland 镜像的 `CLIPBOARD`，无 XWayland/无 XFixes 时线程按 2s→30s 退避重试并把
+  原因写入 `$XDG_RUNTIME_DIR/pin-tool/clipboard-history.json`（`state` / `error` / `updated` /
+  `last_capture`），首选项显示不可用原因；已有历史查看/写回仍可用，不做轮询兜底（轮询会打断输入法）。
+- **内容与格式**：只保存 UTF-8 纯文本与静态位图 PNG（`image` 0.25 编码 RGBA）。位图优先于
+  文本；空内容跳过；只有空白的文本照常记录。读取前检查 XFixes `TARGETS` 是否含
+  `x-kde-passwordManagerHint`，含则跳过整条；未标记应用不保证。
+- **容量与去重**：`clipboard_history/store` 存于 `$XDG_DATA_HOME/pin-tool/clipboard-history/`
+  （`index.json` + `blobs/<sha256>.<ext>`，原子写 0600）。SHA-256 全局去重：重复内容删除旧元数据
+  后插到最新；默认最多 500 条、总容量固定 200MB，超限淘汰最旧并回收未引用内容文件。
+  单条上限 50MB：图片超限时若剪贴板同时提供纯链接文本（去空白后单行、≤8KB、`http/https/ftp://`
+  开头且无空白）则只记录该链接，否则跳过且不改已有历史。OpenPinTool 自己的复制（截图、OCR、
+  复制路径、历史写回）同样被监听并按去重提前。
+- **面板**：`clipboard_history::panel` 单实例常驻进程，Unix socket
+  `$XDG_RUNTIME_DIR/pin-tool/clipboard-panel.sock`（0600，消息固定 `toggle`）控制显隐；关闭只是
+  `ViewportCommand::Visible(false)`，再次 `Alt+V` 重新读取索引、清空搜索并选中最新。布局：顶部
+  搜索框、左侧列表（新→旧）、右侧预览（文本可选中，图片贴图缩放）、底部条数与快捷键提示。
+  搜索大小写不敏感子串匹配（仅匹配列表预览，与 cliphist 一致）；`↑/↓` 与 `Ctrl+P/N` 移动，
+  `Enter`/双击写回剪贴板并关闭，`Esc` 关闭；搜索为空时 `Delete` 删除选中项，`Ctrl+Delete` 始终可删。
+  写回只调用既有 `clipboard::set_text/set_image`（Linux 仍由长命持有子进程代持），不注入按键。
+- **窗口位置**：UOS/X11 使用普通 X11 窗口，按 X11 指针所在 xcap 显示器与 `_NET_WORKAREA` 交集
+  居中；通过 `_NET_WM_PID` 找到自身窗口发 `_NET_WM_STATE` 添加
+  `_NET_WM_STATE_SKIP_TASKBAR`/`_NET_WM_STATE_SKIP_PAGER`（winit 的 `with_taskbar` 只在 Windows
+  生效）。Ubuntu Wayland 下守护进程启动面板时移除 `WAYLAND_DISPLAY`、置
+  `XDG_SESSION_TYPE=x11` 与 `PIN_TOOL_XWAYLAND=1` 走 XWayland 以获得定位；关闭时按
+  `gsettings` 快照恢复 GNOME 输入源（用户在面板内按过 `Ctrl/Super+Space` 则不恢复）；无
+  XWayland 时退回原生 Wayland，位置交给合成器。关闭请求拦成隐藏，不退出进程。
+- **CLI**：`pin-tool clipboard list`（`<id>\t<预览>`，图片预览为 `[[ binary data <size> png WxH ]]`）、
+  `decode <id>`（stdout 原始字节）、`delete <id...>`、`clear`。隐藏入口 `__clipboard-panel` 由
+  daemon/toggle 启动，直接调用不会依赖外部工具。
+- **测试边界**：`store` / `hash` / `is_pure_url` / 热键决策有单元测试；面板、托盘点击、输入法、
+  X11 监听与 UOS DDE 窗口层级属于实机手动项（见 `docs/linux-verification.md`），不注入鼠标事件。
+
 ## 5. 平台差异与延后项
 
 ### 5.1 平台差异与取舍
@@ -739,8 +787,8 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 ### 5.2 延后 / 不做项
 
 > 界面只保留中文。以下为当前延后或不做的能力，不影响已实现的行为。
-> 热键可改绑两个动作（默认 F1/F3），Wayland 最终键位以 portal/合成器返回的实际绑定为准；
-> 不做第三个全局热键、每动作多个热键、鼠标/滚轮/多媒体键和全局热键总开关。
+> 热键可改绑三个动作（默认 F1/F3/Alt+V，其中剪贴板历史仅 Linux），Wayland 最终键位以 portal/合成器返回的实际绑定为准；
+> 不做第四个全局热键、每动作多个热键、鼠标/滚轮/多媒体键和全局热键总开关。
 > **滚动截图**是本项目扩展；其交互、限制和验证见 4.2.1 与 spec。
 
 按优先级：

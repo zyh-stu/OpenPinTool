@@ -46,6 +46,7 @@ pub struct ActionStatus {
 pub enum HotkeyAction {
     Snip,
     Paste,
+    Clipboard,
 }
 
 /// 整个状态文件。
@@ -58,6 +59,8 @@ pub struct HotkeyStatus {
     pub snip: ActionStatus,
     #[serde(default)]
     pub paste: ActionStatus,
+    #[serde(default)]
+    pub clipboard: ActionStatus,
     /// Unix 秒。首选项用它显示「最近上报：N 分钟前」，帮助判断状态是否还新鲜。
     ///
     /// 注意：这里**不**用于判断状态是否过旧——守护进程可能刚退出但时间戳还很新，
@@ -72,6 +75,7 @@ impl HotkeyStatus {
             backend,
             snip: ActionStatus::default(),
             paste: ActionStatus::default(),
+            clipboard: ActionStatus::default(),
             updated: now_secs(),
         }
     }
@@ -81,6 +85,7 @@ impl HotkeyStatus {
         match action {
             HotkeyAction::Snip => &self.snip,
             HotkeyAction::Paste => &self.paste,
+            HotkeyAction::Clipboard => &self.clipboard,
         }
     }
 }
@@ -146,14 +151,16 @@ pub fn remove() {
     let _ = std::fs::remove_file(status_path());
 }
 
-/// 启动时使用的两组绑定：配置值非法的那一组按动作退回默认值。
+/// 启动时使用的三组绑定：配置值非法的那一组按动作退回默认值。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved {
     pub snip: Hotkey,
     pub paste: Hotkey,
+    pub clipboard: Hotkey,
     /// 该动作的配置值非法时的说明（已回退），合法时为 `None`。
     pub snip_error: Option<String>,
     pub paste_error: Option<String>,
+    pub clipboard_error: Option<String>,
 }
 
 /// 每个动作的重绑目标。
@@ -174,60 +181,76 @@ pub enum RebindDecision {
     Rebind {
         snip: ActionDecision,
         paste: ActionDecision,
+        clipboard: ActionDecision,
     },
 }
 
-/// 解析配置里的两个热键，非法的按动作退回 F1 / F3。
+pub const ACTION_NAMES: [&str; 3] = ["截图", "贴图", "剪贴板历史"];
+
+/// 解析配置里的三个全局热键，非法的按动作退回默认值。
 ///
 /// 守护进程不能因为一个手改坏的配置就完全没有热键：退回默认值继续提供托盘与
-/// 快捷键，同时把错误留在状态文件里让首选项展示。
+/// 快捷键，同时把错误留在状态文件里让首选项展示。任意两个动作指向同一个键时
+/// 全部冲突动作退回各自默认键（F1 / F3 / Alt+V 互不相同）。
 pub fn resolve(config: &Config) -> Resolved {
-    let (mut snip, snip_parse_error) = parse_hotkey(&config.snip_hotkey, SNIP_DEFAULT);
-    let (mut paste, paste_parse_error) = parse_hotkey(&config.paste_hotkey, PASTE_DEFAULT);
-    let mut snip_error = snip_parse_error.map(|err| {
-        format!(
-            "配置的截图热键「{}」非法：{err}；已改用 {}",
-            config.snip_hotkey,
-            snip.format()
-        )
-    });
-    let mut paste_error = paste_parse_error.map(|err| {
-        format!(
-            "配置的贴图热键「{}」非法：{err}；已改用 {}",
-            config.paste_hotkey,
-            paste.format()
-        )
-    });
-
-    // 两个动作最终指向同一个键：任何后端都只能有一个真正生效，GSD 还会写出
-    // 两条同 accelerator 的条目。这里两者都退回各自的默认键（F1/F3 必然不同），
-    // 并给两个动作都留下按动作定位的冲突说明；不挑一个动作保留、另一个静默
-    // 改成默认键。
-    if snip == paste {
-        let conflict_key = snip.format();
-        snip = default_hotkey(SNIP_DEFAULT);
-        paste = default_hotkey(PASTE_DEFAULT);
-        snip_error = Some(join_note(
-            snip_error,
-            format!(
-                "配置的截图热键与贴图热键冲突（同一个键 {conflict_key}）；截图已改用默认键 {}",
-                snip.format()
-            ),
-        ));
-        paste_error = Some(join_note(
-            paste_error,
-            format!(
-                "配置的贴图热键与截图热键冲突（同一个键 {conflict_key}）；贴图已改用默认键 {}",
-                paste.format()
-            ),
-        ));
+    let raws = [
+        config.snip_hotkey.as_str(),
+        config.paste_hotkey.as_str(),
+        config.clipboard_hotkey.as_str(),
+    ];
+    let defaults = [SNIP_DEFAULT, PASTE_DEFAULT, CLIPBOARD_DEFAULT];
+    let mut keys = [default_hotkey(defaults[0]), default_hotkey(defaults[1]), default_hotkey(defaults[2])];
+    let mut errors: [Option<String>; 3] = [None, None, None];
+    for i in 0..3 {
+        match Hotkey::parse(raws[i]) {
+            Ok(hotkey) => keys[i] = hotkey,
+            Err(err) => {
+                errors[i] = Some(format!(
+                    "配置的{}热键「{}」非法：{err}；已改用 {}",
+                    ACTION_NAMES[i],
+                    raws[i],
+                    keys[i].format()
+                ));
+            }
+        }
     }
-
+    let mut conflict = [false; 3];
+    let mut conflict_note: [Option<String>; 3] = [None, None, None];
+    for i in 0..3 {
+        for j in (i + 1)..3 {
+            if keys[i] == keys[j] {
+                conflict[i] = true;
+                conflict[j] = true;
+                let note = format!(
+                    "配置的{}热键与{}热键冲突（同一个键 {}）",
+                    ACTION_NAMES[i],
+                    ACTION_NAMES[j],
+                    keys[i].format()
+                );
+                conflict_note[i].get_or_insert_with(|| note.clone());
+                conflict_note[j].get_or_insert_with(|| note);
+            }
+        }
+    }
+    for i in 0..3 {
+        if conflict[i] {
+            keys[i] = default_hotkey(defaults[i]);
+            let note = conflict_note[i].take().unwrap_or_default();
+            let message = format!(
+                "{note}；{}已改用默认键 {}",
+                ACTION_NAMES[i],
+                keys[i].format()
+            );
+            errors[i] = Some(join_note(errors[i].take(), message));
+        }
+    }
     Resolved {
-        snip_error,
-        paste_error,
-        snip,
-        paste,
+        snip: keys[0],
+        paste: keys[1],
+        clipboard: keys[2],
+        snip_error: errors[0].clone(),
+        paste_error: errors[1].clone(),
+        clipboard_error: errors[2].clone(),
     }
 }
 
@@ -236,15 +259,14 @@ pub fn resolve(config: &Config) -> Resolved {
 /// 纯函数：不碰注册器、不读文件，是「只改目录不应触发重绑」这条规则的唯一实现。
 pub fn decide_with_actual(
     old: &Config,
-    actual: [Option<Hotkey>; 2],
+    actual: [Option<Hotkey>; 3],
     new: &Config,
 ) -> RebindDecision {
-    let hotkeys_changed =
-        old.snip_hotkey != new.snip_hotkey || old.paste_hotkey != new.paste_hotkey;
+    let hotkeys_changed = old.snip_hotkey != new.snip_hotkey
+        || old.paste_hotkey != new.paste_hotkey
+        || old.clipboard_hotkey != new.clipboard_hotkey;
     let backend_changed = old.hotkey_backend != new.hotkey_backend;
 
-    // 后端变化由守护进程重建控制器处理；这里返回 Rebind 但 target=None，
-    // 让调用方至少刷新状态文件里的 configured，并触发重建判断。
     if !hotkeys_changed {
         return if backend_changed {
             RebindDecision::Rebind {
@@ -256,77 +278,136 @@ pub fn decide_with_actual(
                     target: None,
                     error: None,
                 },
+                clipboard: ActionDecision {
+                    target: None,
+                    error: None,
+                },
             }
         } else {
             RebindDecision::Unchanged
         };
     }
 
-    // 实际绑定优先：启动冲突回退、重绑失败保留旧键时，配置文本并不等于系统里
-    // 真正生效的键。没有实际值（尚未绑定）才按配置文本推断。
-    let (parsed_snip, _) = parse_hotkey(&old.snip_hotkey, SNIP_DEFAULT);
-    let (parsed_paste, _) = parse_hotkey(&old.paste_hotkey, PASTE_DEFAULT);
-    let old_snip = actual[0].unwrap_or(parsed_snip);
-    let old_paste = actual[1].unwrap_or(parsed_paste);
-    let (new_snip, snip_error) = parse_hotkey(&new.snip_hotkey, SNIP_DEFAULT);
-    let (new_paste, paste_error) = parse_hotkey(&new.paste_hotkey, PASTE_DEFAULT);
+    let old_raws = [
+        old.snip_hotkey.as_str(),
+        old.paste_hotkey.as_str(),
+        old.clipboard_hotkey.as_str(),
+    ];
+    let new_raws = [
+        new.snip_hotkey.as_str(),
+        new.paste_hotkey.as_str(),
+        new.clipboard_hotkey.as_str(),
+    ];
+    let defaults = [SNIP_DEFAULT, PASTE_DEFAULT, CLIPBOARD_DEFAULT];
+    let mut old_keys: [Hotkey; 3] = [
+        default_hotkey(defaults[0]),
+        default_hotkey(defaults[1]),
+        default_hotkey(defaults[2]),
+    ];
+    let mut new_keys: [Hotkey; 3] = [
+        default_hotkey(defaults[0]),
+        default_hotkey(defaults[1]),
+        default_hotkey(defaults[2]),
+    ];
+    let mut new_errors: [Option<HotkeyError>; 3] = [None, None, None];
+    for i in 0..3 {
+        let (parsed_old, _) = parse_hotkey(old_raws[i], defaults[i]);
+        old_keys[i] = actual[i].unwrap_or(parsed_old);
+        let (parsed_new, err) = parse_hotkey(new_raws[i], defaults[i]);
+        new_keys[i] = parsed_new;
+        new_errors[i] = err;
+    }
 
-    // 跨动作去重：两个动作配成同一个键时，两条都「注册成功」是假的——
-    // Windows/X11 只有后注册的生效，GSD 会写入两条同 accelerator 的条目。
-    // 不重绑任何一个动作（保留旧绑定），两个动作都写同一键冲突原因。
-    if new_snip == new_paste {
+    // 跨动作去重：任意两个动作配成同一个键时，不重绑任何一个动作，
+    // 冲突方保留原绑定并把原因写进状态文件。
+    let mut duplicated = false;
+    for i in 0..3 {
+        for j in (i + 1)..3 {
+            if new_keys[i] == new_keys[j] {
+                duplicated = true;
+            }
+        }
+    }
+    if duplicated {
+        let mut decisions = [
+            ActionDecision { target: None, error: None },
+            ActionDecision { target: None, error: None },
+            ActionDecision { target: None, error: None },
+        ];
+        for i in 0..3 {
+            if let Some(j) = (0..3).find(|&j| j != i && new_keys[i] == new_keys[j]) {
+                decisions[i] = same_key_decision(
+                    ACTION_NAMES[i],
+                    ACTION_NAMES[j],
+                    new_raws[i],
+                    new_keys[i],
+                    old_keys[i],
+                    new_errors[i].take(),
+                );
+            } else if let Some(err) = new_errors[i].take() {
+                decisions[i].error = Some(format!(
+                    "配置的{}热键「{}」非法：{err}；保留原绑定 {}",
+                    ACTION_NAMES[i],
+                    new_raws[i],
+                    old_keys[i].format()
+                ));
+            }
+        }
         return RebindDecision::Rebind {
-            snip: same_key_decision(
-                "截图",
-                "贴图",
-                &new.snip_hotkey,
-                new_snip,
-                old_snip,
-                snip_error,
-            ),
-            paste: same_key_decision(
-                "贴图",
-                "截图",
-                &new.paste_hotkey,
-                new_paste,
-                old_paste,
-                paste_error,
-            ),
+            snip: decisions[0].clone(),
+            paste: decisions[1].clone(),
+            clipboard: decisions[2].clone(),
         };
     }
 
-    let mut snip = action_decision("截图", &new.snip_hotkey, new_snip, snip_error, old_snip);
-    let mut paste = action_decision("贴图", &new.paste_hotkey, new_paste, paste_error, old_paste);
-    // 最终目标去重（兜底）：一个动作的新键可能正好等于另一个动作仍在生效的旧键
-    // （例如启动冲突后实际是 F1/F3，用户把截图改成 F3）。只比较新旧配置文本得
-    // 不出这层关系；按最终 target 再判一次，绝不请求两个动作绑定同一个键。
-    let final_snip = snip.target.unwrap_or(old_snip);
-    let final_paste = paste.target.unwrap_or(old_paste);
-    if (snip.target.is_some() || paste.target.is_some()) && final_snip == final_paste {
-        let conflict = format!(
-            "截图与贴图不能使用同一个键 {}；已保持原有绑定",
-            final_snip.format()
-        );
-        snip = ActionDecision {
-            target: None,
-            error: Some(join_note(snip.error, conflict.clone())),
-        };
-        paste = ActionDecision {
-            target: None,
-            error: Some(join_note(paste.error, conflict)),
-        };
+    let mut decisions = [
+        action_decision(ACTION_NAMES[0], new_raws[0], new_keys[0], new_errors[0].take(), old_keys[0]),
+        action_decision(ACTION_NAMES[1], new_raws[1], new_keys[1], new_errors[1].take(), old_keys[1]),
+        action_decision(ACTION_NAMES[2], new_raws[2], new_keys[2], new_errors[2].take(), old_keys[2]),
+    ];
+    // 最终目标去重（兜底）：某个动作的新键可能正好等于另一个动作仍在生效的旧键。
+    let mut changed = [false; 3];
+    for i in 0..3 {
+        changed[i] = decisions[i].target.is_some();
     }
-    RebindDecision::Rebind { snip, paste }
+    let mut finals = [old_keys[0], old_keys[1], old_keys[2]];
+    for i in 0..3 {
+        if let Some(target) = decisions[i].target {
+            finals[i] = target;
+        }
+    }
+    for i in 0..3 {
+        for j in (i + 1)..3 {
+            if finals[i] == finals[j] && (changed[i] || changed[j]) {
+                let conflict = format!(
+                    "{}与{}不能使用同一个键 {}；已保持原有绑定",
+                    ACTION_NAMES[i],
+                    ACTION_NAMES[j],
+                    finals[i].format()
+                );
+                for k in [i, j] {
+                    decisions[k].target = None;
+                    decisions[k].error = Some(join_note(decisions[k].error.take(), conflict.clone()));
+                }
+            }
+        }
+    }
+    RebindDecision::Rebind {
+        snip: decisions[0].clone(),
+        paste: decisions[1].clone(),
+        clipboard: decisions[2].clone(),
+    }
 }
 
 /// 旧的两参数入口（仅测试）：调用方不知道实际绑定时，按配置文本推断。
 #[cfg(test)]
 pub fn decide(old: &Config, new: &Config) -> RebindDecision {
-    decide_with_actual(old, [None, None], new)
+    decide_with_actual(old, [None, None, None], new)
 }
 
 const SNIP_DEFAULT: &str = crate::hotkey::DEFAULT_SNIP_HOTKEY;
 const PASTE_DEFAULT: &str = crate::hotkey::DEFAULT_PASTE_HOTKEY;
+const CLIPBOARD_DEFAULT: &str = crate::hotkey::DEFAULT_CLIPBOARD_HOTKEY;
 
 /// 解析单个配置值；失败返回默认键与原因。
 fn parse_hotkey(raw: &str, default: &str) -> (Hotkey, Option<HotkeyError>) {
@@ -430,6 +511,7 @@ pub struct WatchState {
     fingerprint: Option<Fingerprint>,
     snip_hotkey: String,
     paste_hotkey: String,
+    clipboard_hotkey: String,
     hotkey_backend: String,
 }
 
@@ -445,6 +527,7 @@ impl WatchState {
             path,
             snip_hotkey: config.snip_hotkey.clone(),
             paste_hotkey: config.paste_hotkey.clone(),
+            clipboard_hotkey: config.clipboard_hotkey.clone(),
             hotkey_backend: config.hotkey_backend.clone(),
         }
     }
@@ -466,12 +549,14 @@ impl WatchState {
         self.fingerprint = current;
         if config.snip_hotkey == self.snip_hotkey
             && config.paste_hotkey == self.paste_hotkey
+            && config.clipboard_hotkey == self.clipboard_hotkey
             && config.hotkey_backend == self.hotkey_backend
         {
             return false;
         }
         self.snip_hotkey = config.snip_hotkey;
         self.paste_hotkey = config.paste_hotkey;
+        self.clipboard_hotkey = config.clipboard_hotkey;
         self.hotkey_backend = config.hotkey_backend;
         true
     }
@@ -519,6 +604,7 @@ mod tests {
                 error: None,
             },
             paste: ActionStatus::default(),
+            clipboard: ActionStatus::default(),
             updated: 0,
         };
         assert_eq!(
@@ -544,6 +630,7 @@ mod tests {
                 actual: None,
                 error: Some("绑定失败".into()),
             },
+            clipboard: ActionStatus::default(),
             updated: 1_700_000_000,
         };
 
@@ -653,6 +740,10 @@ mod tests {
                     target: None,
                     error: None,
                 },
+                clipboard: ActionDecision {
+                    target: None,
+                    error: None,
+                },
             }
         );
     }
@@ -689,6 +780,10 @@ mod tests {
                     target: None,
                     error: None,
                 },
+                clipboard: ActionDecision {
+                    target: None,
+                    error: None,
+                },
             }
         );
     }
@@ -704,7 +799,7 @@ mod tests {
             ..old.clone()
         };
 
-        let RebindDecision::Rebind { snip, paste } = decide(&old, &new) else {
+        let RebindDecision::Rebind { snip, paste, clipboard: _ } = decide(&old, &new) else {
             panic!("热键字段变了就必须进入重绑分支");
         };
 
@@ -734,7 +829,7 @@ mod tests {
         };
         let new = Config::default();
 
-        let RebindDecision::Rebind { snip, paste } = decide(&old, &new) else {
+        let RebindDecision::Rebind { snip, paste, clipboard: _ } = decide(&old, &new) else {
             panic!("配置字符串变了，状态需要刷新");
         };
 
@@ -828,7 +923,7 @@ mod tests {
             ..old.clone()
         };
 
-        let RebindDecision::Rebind { snip, paste } = decide(&old, &new) else {
+        let RebindDecision::Rebind { snip, paste, clipboard: _ } = decide(&old, &new) else {
             panic!("热键字段变了就必须进入重绑分支");
         };
 
@@ -860,7 +955,7 @@ mod tests {
             ..old.clone()
         };
 
-        let RebindDecision::Rebind { snip, paste } = decide(&old, &new) else {
+        let RebindDecision::Rebind { snip, paste, clipboard: _ } = decide(&old, &new) else {
             panic!("热键字段变了就必须进入重绑分支");
         };
 
@@ -891,9 +986,10 @@ mod tests {
         let actual = [
             Some(Hotkey::parse("F1").unwrap()),
             Some(Hotkey::parse("F3").unwrap()),
+            Some(Hotkey::parse("Alt+V").unwrap()),
         ];
 
-        let RebindDecision::Rebind { snip, paste } = decide_with_actual(&old, actual, &new) else {
+        let RebindDecision::Rebind { snip, paste, clipboard: _ } = decide_with_actual(&old, actual, &new) else {
             panic!("热键字段变了就必须进入重绑分支");
         };
 
@@ -921,9 +1017,10 @@ mod tests {
         let actual = [
             Some(Hotkey::parse("F1").unwrap()),
             Some(Hotkey::parse("F5").unwrap()),
+            Some(Hotkey::parse("Alt+V").unwrap()),
         ];
 
-        let RebindDecision::Rebind { snip, paste } = decide_with_actual(&old, actual, &new) else {
+        let RebindDecision::Rebind { snip, paste, clipboard: _ } = decide_with_actual(&old, actual, &new) else {
             panic!("热键字段变了就必须进入重绑分支");
         };
 
@@ -943,7 +1040,7 @@ mod tests {
             ..old.clone()
         };
 
-        let RebindDecision::Rebind { snip, paste } = decide(&old, &new) else {
+        let RebindDecision::Rebind { snip, paste, clipboard: _ } = decide(&old, &new) else {
             panic!("热键字段变了就必须进入重绑分支");
         };
 
@@ -953,7 +1050,39 @@ mod tests {
         assert_eq!(paste.error, None);
     }
 
-    /// 写配置并显式设置 mtime：不同文件系统的 mtime 精度不同，
+    #[test]
+    fn clipboard_defaults_to_alt_v_and_rebinds_independently() {
+        let old = Config::default();
+        let resolved = resolve(&old);
+        assert_eq!(resolved.clipboard.format(), "Alt+V");
+        assert_eq!(resolved.clipboard_error, None);
+
+        let new = Config {
+            clipboard_hotkey: "Ctrl+Alt+V".into(),
+            ..old.clone()
+        };
+        let RebindDecision::Rebind { snip, paste, clipboard } = decide(&old, &new) else {
+            panic!("剪贴板历史热键变化必须进入重绑分支");
+        };
+        assert_eq!(snip.target, None);
+        assert_eq!(paste.target, None);
+        assert_eq!(clipboard.target, Some(hotkey("Ctrl+Alt+V")));
+    }
+
+    #[test]
+    fn clipboard_hotkey_conflicts_with_existing_actions_are_reported() {
+        let config = Config {
+            clipboard_hotkey: "F1".into(),
+            ..Default::default()
+        };
+        let resolved = resolve(&config);
+        assert_eq!(resolved.snip.format(), "F1");
+        assert_eq!(resolved.clipboard.format(), "Alt+V");
+        assert!(resolved.clipboard_error.is_some());
+        assert!(resolved.snip_error.is_some());
+    }
+
+    /// 写配置并显式设置 mtime：不同文件系统的 mtime 精度不同，    /// 写配置并显式设置 mtime：不同文件系统的 mtime 精度不同，
     /// 测试不能依赖「两次写一定落在不同时间戳」。
     fn write_config_at(path: &Path, config: &Config, modified_secs: u64) {
         let text = serde_json::to_string_pretty(config).unwrap();

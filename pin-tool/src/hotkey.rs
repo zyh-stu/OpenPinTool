@@ -10,6 +10,7 @@ use std::fmt;
 /// 配置里的默认热键：截图 F1、贴图 F3（沿用项目约定）。
 pub const DEFAULT_SNIP_HOTKEY: &str = "F1";
 pub const DEFAULT_PASTE_HOTKEY: &str = "F3";
+pub const DEFAULT_CLIPBOARD_HOTKEY: &str = "Alt+V";
 /// 截图界面内「快速保存并复制路径」的默认快捷键（不是全局热键）。
 pub const DEFAULT_QUICK_SAVE_PATH_HOTKEY: &str = "Ctrl+B";
 

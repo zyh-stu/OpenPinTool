@@ -13,6 +13,7 @@ use super::Command;
 pub(crate) enum Request {
     Snip,
     Paste,
+    ClipboardHistory,
 }
 
 impl Request {
@@ -20,6 +21,7 @@ impl Request {
         match self {
             Self::Snip => "snip",
             Self::Paste => "paste",
+            Self::ClipboardHistory => "clipboard",
         }
     }
 
@@ -28,6 +30,7 @@ impl Request {
         match text.trim() {
             "snip" => Some(Self::Snip),
             "paste" => Some(Self::Paste),
+            "clipboard" => Some(Self::ClipboardHistory),
             _ => None,
         }
     }
@@ -36,6 +39,7 @@ impl Request {
         match self {
             Self::Snip => Command::Snip,
             Self::Paste => Command::Paste,
+            Self::ClipboardHistory => Command::ClipboardHistory,
         }
     }
 }
@@ -55,7 +59,7 @@ mod tests {
 
     #[test]
     fn round_trips_through_the_wire_format() {
-        for request in [Request::Snip, Request::Paste] {
+        for request in [Request::Snip, Request::Paste, Request::ClipboardHistory] {
             assert_eq!(Request::parse(request.as_str()), Some(request));
         }
     }

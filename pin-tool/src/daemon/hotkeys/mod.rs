@@ -107,7 +107,13 @@ pub(super) fn merge_outcome(mut outcome: Outcome, config_error: Option<String>) 
 /// 原子写状态文件；失败只记日志。
 ///
 /// 状态文件是给首选项展示用的辅助信息，写不进去也必须让热键/托盘继续工作。
-pub(super) fn publish(backend: Backend, config: &Config, snip: Outcome, paste: Outcome) {
+pub(super) fn publish(
+    backend: Backend,
+    config: &Config,
+    snip: Outcome,
+    paste: Outcome,
+    clipboard: Outcome,
+) {
     let mut status = HotkeyStatus::new(backend);
     status.snip = ActionStatus {
         configured: Some(config.snip_hotkey.clone()),
@@ -118,6 +124,11 @@ pub(super) fn publish(backend: Backend, config: &Config, snip: Outcome, paste: O
         configured: Some(config.paste_hotkey.clone()),
         actual: paste.actual,
         error: paste.error,
+    };
+    status.clipboard = ActionStatus {
+        configured: Some(config.clipboard_hotkey.clone()),
+        actual: clipboard.actual,
+        error: clipboard.error,
     };
     if let Err(err) = save(&status) {
         eprintln!("pin-tool: 无法写入热键状态文件: {err:#}");
@@ -183,7 +194,7 @@ impl Controller {
         // 配置里的热键非法时后端会按动作退回 F1/F3，但终端用户看不到状态文件；
         // 启动时把原因打一行到 stderr，避免“改了配置却没生效”毫无提示。
         let resolved = resolve(config);
-        for error in [&resolved.snip_error, &resolved.paste_error]
+        for error in [&resolved.snip_error, &resolved.paste_error, &resolved.clipboard_error]
             .into_iter()
             .flatten()
         {
@@ -265,7 +276,7 @@ impl Controller {
                 // 后端仍不可用：只刷新状态文件的 configured 与原因，等配置
                 // 变化触发 `needs_restart` 重建。
                 let outcome = Outcome::failed(error.clone());
-                publish(*backend, new, outcome.clone(), outcome);
+                publish(*backend, new, outcome.clone(), outcome.clone(), outcome);
             }
         }
     }
@@ -324,7 +335,7 @@ fn unavailable(backend: Backend, config: &Config, error: String) -> BackendContr
     eprintln!("pin-tool: 全局热键不可用: {error}");
     suggest_manual_binding();
     let outcome = Outcome::failed(error.clone());
-    publish(backend, config, outcome.clone(), outcome);
+    publish(backend, config, outcome.clone(), outcome.clone(), outcome);
     BackendController::Unavailable { backend, error }
 }
 

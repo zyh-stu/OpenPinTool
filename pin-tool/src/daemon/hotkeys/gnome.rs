@@ -27,14 +27,15 @@ const ENTRY_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-
 #[cfg(test)]
 const PATH_PREFIX: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/";
 
-/// 两条固定路径。固定而不是随机：重复启动时能复用/覆盖自己的条目，
+/// 三条固定路径。固定而不是随机：重复启动时能复用/覆盖自己的条目，
 /// 也便于干净退出时精确删除，不会误删用户其他自定义快捷键。
-const ENTRY_PATHS: [&str; 2] = [
+const ENTRY_PATHS: [&str; 3] = [
     "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pin-tool-snip/",
     "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pin-tool-paste/",
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pin-tool-clipboard/",
 ];
-const LABELS: [&str; 2] = ["Pin Tool 截图", "Pin Tool 贴图"];
-const TRIGGERS: [&str; 2] = ["snip", "paste"];
+const LABELS: [&str; 3] = ["Pin Tool 截图", "Pin Tool 贴图", "Pin Tool 剪贴板历史"];
+const TRIGGERS: [&str; 3] = ["snip", "paste", "clipboard"];
 
 /// 单次 gsettings 调用的上限。
 ///
@@ -270,7 +271,7 @@ impl Settings for GsettingsCli {
 pub(in crate::daemon) struct GnomeCustom {
     settings: Box<dyn Settings>,
     exe: PathBuf,
-    current: [Option<Hotkey>; 2],
+    current: [Option<Hotkey>; 3],
     config: Config,
 }
 
@@ -287,17 +288,22 @@ impl GnomeCustom {
         let mut controller = Self {
             settings,
             exe,
-            current: [None, None],
+            current: [None, None, None],
             config: config.clone(),
         };
 
         let resolved = resolve(config);
-        let mut outcomes = controller.install([Some(resolved.snip), Some(resolved.paste)]);
+        let mut outcomes = controller.install([
+            Some(resolved.snip),
+            Some(resolved.paste),
+            Some(resolved.clipboard),
+        ]);
         // 配置非法时 resolve 已回退到默认键；错误要写进状态，不能因为回退成功就吞掉。
         outcomes[0] = merge_outcome(outcomes[0].clone(), resolved.snip_error.clone());
         outcomes[1] = merge_outcome(outcomes[1].clone(), resolved.paste_error.clone());
-        // 两条都没注册成功时不能报告“已启动”：Controller 只有看到 Err 才会回退到
-        // portal/X11。只失败一条仍继续（另一个动作可用，DMN-1）。
+        outcomes[2] = merge_outcome(outcomes[2].clone(), resolved.clipboard_error.clone());
+        // 三条都没注册成功时不能报告“已启动”：Controller 只有看到 Err 才会回退到
+        // portal/X11。只失败一条仍继续（其他动作可用，DMN-1）。
         if outcomes.iter().all(|outcome| outcome.actual.is_none()) {
             let reason = outcomes
                 .iter()
@@ -305,7 +311,7 @@ impl GnomeCustom {
                 .collect::<Vec<_>>()
                 .join("；");
             anyhow::bail!(
-                "GNOME 自定义快捷键两条都没有注册成功：{}",
+                "GNOME 自定义快捷键三条都没有注册成功：{}",
                 if reason.is_empty() {
                     "未知原因"
                 } else {
@@ -329,24 +335,30 @@ impl GnomeCustom {
     /// 新配置非法时 decision 的 target 是 None，install 会保留旧绑定并返回成功，
     /// 若只信它，状态文件就会写 `error: null`，用户看不到自己把配置改坏了。
     /// 因此必须把 decide 给出的配置错误显式合并回来，再交给 publish。
-    fn reload_outcomes(&mut self, new: &Config) -> Option<[Outcome; 2]> {
+    fn reload_outcomes(&mut self, new: &Config) -> Option<[Outcome; 3]> {
         // 以实际生效的键为基准：启动冲突回退后配置文本与系统绑定并不相同。
-        let RebindDecision::Rebind { snip, paste } =
-            decide_with_actual(&self.config, self.current, new)
+        let RebindDecision::Rebind {
+            snip,
+            paste,
+            clipboard,
+        } = decide_with_actual(&self.config, self.current, new)
         else {
             return None;
         };
         // target_or_current 会消费 decision，错误要提前取出。
         let snip_error = snip.error.clone();
         let paste_error = paste.error.clone();
+        let clipboard_error = clipboard.error.clone();
         let targets = [
             target_or_current(snip, self.current[0]),
             target_or_current(paste, self.current[1]),
+            target_or_current(clipboard, self.current[2]),
         ];
         let outcomes = self.install(targets);
         let outcomes = [
             merge_outcome(outcomes[0].clone(), snip_error),
             merge_outcome(outcomes[1].clone(), paste_error),
+            merge_outcome(outcomes[2].clone(), clipboard_error),
         ];
         self.config = new.clone();
         Some(outcomes)
@@ -356,13 +368,13 @@ impl GnomeCustom {
         if let Err(err) = self.remove_all() {
             eprintln!("pin-tool: 清理 GNOME 自定义快捷键失败: {err:#}");
         }
-        self.current = [None, None];
+        self.current = [None, None, None];
     }
 
-    /// 安装/更新两条快捷键。逐动作返回结果：一个键冲突不应该让另一个也失效。
-    fn install(&mut self, targets: [Option<Hotkey>; 2]) -> [Outcome; 2] {
+    /// 安装/更新三条快捷键。逐动作返回结果：一个键冲突不应该让另一个也失效。
+    fn install(&mut self, targets: [Option<Hotkey>; 3]) -> [Outcome; 3] {
         self.settings.begin_operation();
-        let mut outcomes: [Outcome; 2] = [Outcome::default(), Outcome::default()];
+        let mut outcomes: [Outcome; 3] = [Outcome::default(), Outcome::default(), Outcome::default()];
 
         let old_list = match self
             .settings
@@ -380,6 +392,10 @@ impl GnomeCustom {
                 };
                 outcomes[1] = Outcome {
                     actual: self.current[1].map(Hotkey::format),
+                    error: Some(message.clone()),
+                };
+                outcomes[2] = Outcome {
+                    actual: self.current[2].map(Hotkey::format),
                     error: Some(message),
                 };
                 return outcomes;
@@ -389,11 +405,12 @@ impl GnomeCustom {
         let old_bindings = [
             self.entry_binding(ENTRY_PATHS[0]).ok(),
             self.entry_binding(ENTRY_PATHS[1]).ok(),
+            self.entry_binding(ENTRY_PATHS[2]).ok(),
         ];
 
         // 先检查冲突，避免把用户已有的 F1 覆盖掉。
-        let mut accepted: [Option<Hotkey>; 2] = [None, None];
-        for slot in 0..2 {
+        let mut accepted: [Option<Hotkey>; 3] = [None, None, None];
+        for slot in 0..3 {
             let Some(target) = targets[slot] else {
                 continue;
             };
@@ -413,7 +430,7 @@ impl GnomeCustom {
 
         // 逐条写 name/command/binding。写失败的条目保持旧值（如果存在），
         // 这样用户改错一个键不会失去原来的绑定。
-        for slot in 0..2 {
+        for slot in 0..3 {
             let Some(target) = accepted[slot] else {
                 continue;
             };
@@ -462,7 +479,7 @@ impl GnomeCustom {
 
         // 列表里只保留：其他应用的条目 + 本次成功的 + 本次无需改动但当前仍在用的。
         let mut new_list = others.clone();
-        for slot in 0..2 {
+        for slot in 0..3 {
             let keep = accepted[slot].is_some()
                 || (self.current[slot].is_some()
                     && old_list.iter().any(|path| path == ENTRY_PATHS[slot]));
@@ -478,7 +495,7 @@ impl GnomeCustom {
             {
                 let message = format!("写入 GNOME 自定义快捷键列表失败：{err:#}");
                 // 列表没写进去：本次新增的条目不会生效；已有条目按旧列表继续工作。
-                for slot in 0..2 {
+                for slot in 0..3 {
                     if accepted[slot].is_some()
                         && !old_list.iter().any(|path| path == ENTRY_PATHS[slot])
                     {
@@ -492,7 +509,7 @@ impl GnomeCustom {
             }
         }
 
-        for slot in 0..2 {
+        for slot in 0..3 {
             if let Some(target) = accepted[slot] {
                 self.current[slot] = Some(target);
                 outcomes[slot] = Outcome {
@@ -510,7 +527,7 @@ impl GnomeCustom {
         }
 
         // 兜底：没有任何说明但也没有生效的条目，视为失败而不是静默成功。
-        for slot in 0..2 {
+        for slot in 0..3 {
             if outcomes[slot].actual.is_none()
                 && outcomes[slot].error.is_none()
                 && targets[slot].is_some()
@@ -585,12 +602,13 @@ fn entry_schema(path: &str) -> String {
     format!("{ENTRY_SCHEMA}:{path}")
 }
 
-fn publish(config: &Config, outcomes: &[Outcome; 2]) {
+fn publish(config: &Config, outcomes: &[Outcome; 3]) {
     super::publish(
         Backend::GnomeCustom,
         config,
         outcomes[0].clone(),
         outcomes[1].clone(),
+        outcomes[2].clone(),
     );
 }
 
@@ -781,7 +799,7 @@ mod tests {
         GnomeCustom {
             settings: Box::new(fake),
             exe: PathBuf::from("/usr/bin/pin-tool"),
-            current: [None, None],
+            current: [None, None, None],
             config: Config::default(),
         }
     }
@@ -878,9 +896,11 @@ mod tests {
         let outcomes = controller.install([
             Some(Hotkey::parse("F1").unwrap()),
             Some(Hotkey::parse("F3").unwrap()),
+            Some(Hotkey::parse("Alt+V").unwrap()),
         ]);
         assert_eq!(outcomes[0].actual.as_deref(), Some("F1"));
         assert_eq!(outcomes[1].actual.as_deref(), Some("F3"));
+        assert_eq!(outcomes[2].actual.as_deref(), Some("Alt+V"));
 
         let stored = controller
             .settings
@@ -916,6 +936,7 @@ mod tests {
         controller.install([
             Some(Hotkey::parse("F1").unwrap()),
             Some(Hotkey::parse("F3").unwrap()),
+            Some(Hotkey::parse("Alt+V").unwrap()),
         ]);
 
         let next = Config {
@@ -945,6 +966,7 @@ mod tests {
         controller.install([
             Some(Hotkey::parse("F1").unwrap()),
             Some(Hotkey::parse("F3").unwrap()),
+            Some(Hotkey::parse("Alt+V").unwrap()),
         ]);
 
         let next = Config {
@@ -974,6 +996,7 @@ mod tests {
         let outcomes = controller.install([
             Some(Hotkey::parse("F1").unwrap()),
             Some(Hotkey::parse("F3").unwrap()),
+            Some(Hotkey::parse("Alt+V").unwrap()),
         ]);
 
         assert_eq!(outcomes[0].actual, None);
@@ -985,6 +1008,13 @@ mod tests {
             .get(SCHEMA, "custom-keybindings")
             .unwrap();
         let paths = parse_strv(&stored).unwrap();
-        assert_eq!(paths, vec![user_path, ENTRY_PATHS[1].to_string()]);
+        assert_eq!(
+            paths,
+            vec![
+                user_path,
+                ENTRY_PATHS[1].to_string(),
+                ENTRY_PATHS[2].to_string()
+            ]
+        );
     }
 }

@@ -52,6 +52,8 @@ pub(super) enum Command {
     /// 打开首选项窗口：像截图/贴图一样 spawn 独立子进程，
     /// 这样多个首选项窗口互不影响，也不占用守护进程主循环。
     Preferences,
+    /// 打开/切换剪贴板历史面板（单实例常驻子进程）。
+    ClipboardHistory,
     /// 内部命令：覆盖层在 Wayland 上无法被 F1 唤回时自行退出，daemon 重新抓图。
     ///
     /// 不暴露给 IPC：只有 [`wait_snip`] 读到专用退出码时才会发这条命令。
@@ -76,8 +78,8 @@ pub fn run() -> Result<()> {
         let mut host = host::start(tx.clone(), &config);
 
         println!(
-            "pin-tool 守护进程已启动：{} 截图 / {} 贴图",
-            config.snip_hotkey, config.paste_hotkey
+            "pin-tool 守护进程已启动：{} 截图 / {} 贴图 / {} 剪贴板历史",
+            config.snip_hotkey, config.paste_hotkey, config.clipboard_hotkey
         );
         let busy = Arc::new(AtomicBool::new(false));
         // 预热一个截图 worker：F1 时只写 `go`，省掉 CreateProcess（约 45ms）。
@@ -274,6 +276,12 @@ fn route(
             match crate::hotkey_runtime::read_config(config_path) {
                 Some(config) => host.reload(&config),
                 None => crate::debug_log!("daemon: 配置不可读，保留当前热键绑定"),
+            }
+        }
+        Command::ClipboardHistory => {
+            if let Err(err) = crate::clipboard_history::toggle_panel() {
+                crate::debug_log!("daemon: 打开剪贴板历史面板失败：{err:#}");
+                crate::notify::notify("Pin Tool", &format!("无法打开剪贴板历史面板：{err:#}"));
             }
         }
         Command::Preferences => {

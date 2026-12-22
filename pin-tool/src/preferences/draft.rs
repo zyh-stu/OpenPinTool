@@ -112,6 +112,8 @@ pub enum Field {
     MaxClosedImages,
     SnipHotkey,
     PasteHotkey,
+    ClipboardHotkey,
+    ClipboardMaxItems,
     QuickSavePathHotkey,
     HotkeyBackend,
     OcrBaseUrl,
@@ -191,6 +193,9 @@ pub struct Values {
     pub max_closed_images: String,
     pub snip_hotkey: String,
     pub paste_hotkey: String,
+    pub clipboard_hotkey: String,
+    pub clipboard_history_enabled: bool,
+    pub clipboard_max_items: String,
     /// 截图界面内「快速保存并复制路径」快捷键（不是全局热键）。
     pub quick_save_path_hotkey: String,
     pub hotkey_backend: String,
@@ -229,6 +234,9 @@ impl Values {
             max_closed_images: config.max_closed_images.to_string(),
             snip_hotkey: config.snip_hotkey.clone(),
             paste_hotkey: config.paste_hotkey.clone(),
+            clipboard_hotkey: config.clipboard_hotkey.clone(),
+            clipboard_history_enabled: config.clipboard_history_enabled,
+            clipboard_max_items: config.clipboard_max_items.to_string(),
             quick_save_path_hotkey: config.quick_save_path_hotkey.clone(),
             hotkey_backend: config.hotkey_backend.clone(),
             ocr_api_key: config.ocr_api_key.clone(),
@@ -292,6 +300,9 @@ impl Draft {
             // 让配置文件里的值只有一种写法，daemon 与界面比较时不会误判为“变了”。
             snip_hotkey: resolved.snip_hotkey.format(),
             paste_hotkey: resolved.paste_hotkey.format(),
+            clipboard_hotkey: resolved.clipboard_hotkey.format(),
+            clipboard_history_enabled: resolved.clipboard_history_enabled,
+            clipboard_max_items: resolved.clipboard_max_items,
             quick_save_path_hotkey: resolved.quick_save_path_hotkey.format(),
             hotkey_backend: resolved.hotkey_backend.config_value().to_string(),
             // 粘贴时常带入尾随空白/换行，直接落盘会让 Authorization 头失效。
@@ -375,6 +386,7 @@ impl Draft {
         for (field, raw) in [
             (Field::SnipHotkey, self.values.snip_hotkey.as_str()),
             (Field::PasteHotkey, self.values.paste_hotkey.as_str()),
+            (Field::ClipboardHotkey, self.values.clipboard_hotkey.as_str()),
         ] {
             let Ok(hotkey) = Hotkey::parse(raw) else {
                 continue;
@@ -463,26 +475,44 @@ impl Draft {
             self.hotkey_field(Field::SnipHotkey, &self.values.snip_hotkey, &mut errors);
         let mut paste_hotkey =
             self.hotkey_field(Field::PasteHotkey, &self.values.paste_hotkey, &mut errors);
+        let mut clipboard_hotkey =
+            self.hotkey_field(Field::ClipboardHotkey, &self.values.clipboard_hotkey, &mut errors);
         let mut quick_save_path_hotkey = self.hotkey_field(
             Field::QuickSavePathHotkey,
             &self.values.quick_save_path_hotkey,
             &mut errors,
         );
+        let clipboard_history_enabled = self.values.clipboard_history_enabled;
+        let clipboard_max_items = self.clipboard_max_items_field(&mut errors);
 
-        // 两个动作共用一个组合键时，后注册的那个会失败或抢走前一个的事件；
-        // 错误必须同时落在两个字段上，用户才知道要改哪一边。
-        if let (Some(snip), Some(paste)) = (snip_hotkey, paste_hotkey) {
-            if snip == paste {
-                let message = format!("截图与贴图不能使用同一个组合键（{}）", snip.format());
-                errors.push(FieldError::new(Field::SnipHotkey, message.clone()));
-                errors.push(FieldError::new(Field::PasteHotkey, message));
-                snip_hotkey = None;
-                paste_hotkey = None;
+        // 三个全局动作不能共用同一个组合键：错误必须同时落在相关字段上。
+        let global_specs = [
+            ("截图", Field::SnipHotkey),
+            ("贴图", Field::PasteHotkey),
+            ("剪贴板历史", Field::ClipboardHotkey),
+        ];
+        let mut global_hotkeys = [snip_hotkey, paste_hotkey, clipboard_hotkey];
+        for i in 0..3 {
+            for j in (i + 1)..3 {
+                if let (Some(a), Some(b)) = (global_hotkeys[i], global_hotkeys[j]) {
+                    if a == b {
+                        let message = format!(
+                            "{}与{}不能使用同一个组合键（{}）",
+                            global_specs[i].0,
+                            global_specs[j].0,
+                            a.format()
+                        );
+                        errors.push(FieldError::new(global_specs[i].1, message.clone()));
+                        errors.push(FieldError::new(global_specs[j].1, message));
+                        global_hotkeys[i] = None;
+                        global_hotkeys[j] = None;
+                    }
+                }
             }
         }
+        [snip_hotkey, paste_hotkey, clipboard_hotkey] = global_hotkeys;
 
-        // 截图界面内的「快速保存并复制路径」不能占用固定键，也不能和全局
-        // 截图/贴图热键相同；冲突时把错误落到相关字段，保存按钮才会禁用。
+        // 截图界面内的「快速保存并复制路径」不能占用固定键，也不能和任意全局热键相同。
         if let Some(local) = quick_save_path_hotkey {
             if let Some(used_by) = crate::hotkey::quick_save_path_reserved_use(local) {
                 errors.push(FieldError::new(
@@ -493,27 +523,27 @@ impl Draft {
                     ),
                 ));
                 quick_save_path_hotkey = None;
-            } else if let Some(snip) = snip_hotkey {
-                if local == snip {
-                    let message = format!(
-                        "快速保存并复制路径不能与截图全局热键使用同一个组合键（{}）",
-                        local.format()
-                    );
-                    errors.push(FieldError::new(Field::QuickSavePathHotkey, message.clone()));
-                    errors.push(FieldError::new(Field::SnipHotkey, message));
-                    quick_save_path_hotkey = None;
-                }
-            }
-            if quick_save_path_hotkey.is_some() {
-                if let Some(paste) = paste_hotkey {
-                    if local == paste {
-                        let message = format!(
-                            "快速保存并复制路径不能与贴图全局热键使用同一个组合键（{}）",
-                            local.format()
-                        );
-                        errors.push(FieldError::new(Field::QuickSavePathHotkey, message.clone()));
-                        errors.push(FieldError::new(Field::PasteHotkey, message));
-                        quick_save_path_hotkey = None;
+            } else {
+                let globals = [
+                    ("截图", Field::SnipHotkey, snip_hotkey),
+                    ("贴图", Field::PasteHotkey, paste_hotkey),
+                    ("剪贴板历史", Field::ClipboardHotkey, clipboard_hotkey),
+                ];
+                for (label, field, global) in globals {
+                    if let Some(global) = global {
+                        if local == global {
+                            let message = format!(
+                                "快速保存并复制路径不能与{label}全局热键使用同一个组合键（{}）",
+                                local.format()
+                            );
+                            errors.push(FieldError::new(
+                                Field::QuickSavePathHotkey,
+                                message.clone(),
+                            ));
+                            errors.push(FieldError::new(field, message));
+                            quick_save_path_hotkey = None;
+                            break;
+                        }
                     }
                 }
             }
@@ -532,6 +562,8 @@ impl Draft {
             Some(max_closed_images),
             Some(snip_hotkey),
             Some(paste_hotkey),
+            Some(clipboard_hotkey),
+            Some(clipboard_max_items),
             Some(quick_save_path_hotkey),
             Some(hotkey_backend),
             Some(ocr_base_url),
@@ -544,6 +576,8 @@ impl Draft {
             max_closed_images,
             snip_hotkey,
             paste_hotkey,
+            clipboard_hotkey,
+            clipboard_max_items,
             quick_save_path_hotkey,
             hotkey_backend,
             ocr_base_url,
@@ -561,6 +595,9 @@ impl Draft {
             max_closed_images,
             snip_hotkey,
             paste_hotkey,
+            clipboard_hotkey,
+            clipboard_history_enabled,
+            clipboard_max_items,
             quick_save_path_hotkey,
             hotkey_backend,
             ocr_base_url,
@@ -617,6 +654,22 @@ impl Draft {
                         "未知的全局热键后端「{raw}」，可选：{}",
                         option_labels(HotkeyBackend::ALL.map(HotkeyBackend::label))
                     ),
+                ));
+                None
+            }
+        }
+    }
+
+    fn clipboard_max_items_field(&self, errors: &mut Vec<FieldError>) -> Option<usize> {
+        let raw = self.values.clipboard_max_items.trim();
+        let min = 1usize;
+        let max = crate::clipboard_history::store::MAX_ITEMS_LIMIT;
+        match raw.parse::<usize>() {
+            Ok(value) if (min..=max).contains(&value) => Some(value),
+            _ => {
+                errors.push(FieldError::new(
+                    Field::ClipboardMaxItems,
+                    format!("剪贴板历史最大条数必须是 {min}–{max} 之间的整数"),
                 ));
                 None
             }
@@ -724,6 +777,9 @@ struct Resolved {
     max_closed_images: usize,
     snip_hotkey: Hotkey,
     paste_hotkey: Hotkey,
+    clipboard_hotkey: Hotkey,
+    clipboard_history_enabled: bool,
+    clipboard_max_items: usize,
     quick_save_path_hotkey: Hotkey,
     hotkey_backend: HotkeyBackend,
     ocr_base_url: String,
@@ -803,6 +859,9 @@ mod tests {
                         screencast_restore_token: Some("wayland-token".into()),
                         snip_hotkey: "Ctrl+Shift+S".into(),
                         paste_hotkey: "Alt+F4".into(),
+                        clipboard_hotkey: "Ctrl+Alt+V".into(),
+                        clipboard_history_enabled: false,
+                        clipboard_max_items: 123,
                         quick_save_path_hotkey: "Ctrl+Shift+B".into(),
                         hotkey_backend: "gnome-custom".into(),
                         ocr_api_key: "test-key.1234".into(),
@@ -1241,6 +1300,9 @@ mod tests {
             screencast_restore_token: Some("screencast-token".into()),
             snip_hotkey: "Ctrl+Shift+S".into(),
             paste_hotkey: "Alt+F4".into(),
+            clipboard_hotkey: "Ctrl+Alt+V".into(),
+            clipboard_history_enabled: false,
+            clipboard_max_items: 123,
             quick_save_path_hotkey: "Ctrl+Alt+B".into(),
             hotkey_backend: "gnome-custom".into(),
             ocr_api_key: "abcd1234.efgh5678".into(),
@@ -1531,6 +1593,9 @@ mod tests {
         assert_eq!(restored.max_closed_images, defaults.max_closed_images);
         assert_eq!(restored.snip_hotkey, "F1");
         assert_eq!(restored.paste_hotkey, "F3");
+        assert_eq!(restored.clipboard_hotkey, "Alt+V");
+        assert!(restored.clipboard_history_enabled);
+        assert_eq!(restored.clipboard_max_items, 500);
         assert_eq!(restored.quick_save_path_hotkey, "Ctrl+B");
         // 内部令牌不在界面上，恢复默认不能把它清掉。
         assert_eq!(
@@ -1542,6 +1607,23 @@ mod tests {
         assert!(draft.autostart);
         // 从非默认配置恢复默认必然产生未保存修改。
         assert!(draft.is_dirty());
+    }
+
+    #[test]
+    fn clipboard_history_fields_validate_ranges_and_hotkey_conflicts() {
+        let base = Config::default();
+        let mut draft = draft_from(&base, &EntryStatus::Missing);
+        draft.values.clipboard_max_items = "0".into();
+        assert!(message_for(&draft.errors(), Field::ClipboardMaxItems).is_some());
+        draft.values.clipboard_max_items = "5001".into();
+        assert!(message_for(&draft.errors(), Field::ClipboardMaxItems).is_some());
+        draft.values.clipboard_max_items = "5000".into();
+        assert!(draft.errors().is_empty());
+
+        draft.values.clipboard_hotkey = "F1".into();
+        let errors = draft.errors();
+        assert!(message_for(&errors, Field::ClipboardHotkey).is_some());
+        assert!(message_for(&errors, Field::SnipHotkey).is_some());
     }
 
     #[test]

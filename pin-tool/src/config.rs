@@ -39,6 +39,18 @@ pub struct Config {
     /// 贴图全局热键，规则同 `snip_hotkey`。
     #[serde(default = "default_paste_hotkey", alias = "hotkey_paste")]
     pub paste_hotkey: String,
+    /// 剪贴板历史面板的全局热键（默认 Alt+V，首选项可改绑）。
+    ///
+    /// 这是第三个全局动作：只负责打开/切换历史面板，不改变截图/贴图语义。
+    #[serde(default = "default_clipboard_hotkey")]
+    pub clipboard_hotkey: String,
+    /// 是否在守护进程运行期间记录剪贴板历史。关闭后监听仍在但不再写入新记录，
+    /// 已有条目保留（用户要删除请用首选项/CLI 的清空动作）。
+    #[serde(default = "default_clipboard_history_enabled")]
+    pub clipboard_history_enabled: bool,
+    /// 剪贴板历史最多保留的条数（默认 500）；总容量上限固定 200MB。
+    #[serde(default = "default_clipboard_max_items")]
+    pub clipboard_max_items: usize,
     /// 截图界面内「快速保存并复制路径」快捷键（默认 `Ctrl+B`）。
     ///
     /// 它只在截图覆盖层内生效，不是全局热键；非法或与界面保留键/全局热键
@@ -116,6 +128,18 @@ fn default_paste_hotkey() -> String {
     crate::hotkey::DEFAULT_PASTE_HOTKEY.into()
 }
 
+fn default_clipboard_hotkey() -> String {
+    crate::hotkey::DEFAULT_CLIPBOARD_HOTKEY.into()
+}
+
+fn default_clipboard_history_enabled() -> bool {
+    true
+}
+
+fn default_clipboard_max_items() -> usize {
+    crate::clipboard_history::DEFAULT_MAX_ITEMS
+}
+
 fn default_quick_save_path_hotkey() -> String {
     crate::hotkey::DEFAULT_QUICK_SAVE_PATH_HOTKEY.into()
 }
@@ -133,6 +157,9 @@ impl Default for Config {
             autostart: false,
             snip_hotkey: default_snip_hotkey(),
             paste_hotkey: default_paste_hotkey(),
+            clipboard_hotkey: default_clipboard_hotkey(),
+            clipboard_history_enabled: default_clipboard_history_enabled(),
+            clipboard_max_items: default_clipboard_max_items(),
             quick_save_path_hotkey: default_quick_save_path_hotkey(),
             hotkey_backend: default_hotkey_backend(),
             ocr_api_key: String::new(),
@@ -203,6 +230,17 @@ impl Dirs {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("pin-tool")
             .join("history")
+    }
+
+    /// 剪贴板历史独立目录：与截图历史分开，两套清理互不影响。
+    fn clipboard_history_dir(&self) -> PathBuf {
+        self.data
+            .clone()
+            .or_else(|| self.data_local.clone())
+            .or_else(|| self.home.clone())
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("pin-tool")
+            .join("clipboard-history")
     }
 
     fn runtime_dir(&self) -> PathBuf {
@@ -315,6 +353,11 @@ pub fn default_save_dir() -> PathBuf {
 
 pub fn default_history_dir() -> PathBuf {
     Dirs::system().history_dir()
+}
+
+/// 剪贴板历史目录（`$XDG_DATA_HOME/pin-tool/clipboard-history`）。
+pub fn clipboard_history_dir() -> PathBuf {
+    Dirs::system().clipboard_history_dir()
 }
 
 pub fn config_path() -> PathBuf {

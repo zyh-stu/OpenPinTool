@@ -147,6 +147,7 @@ fn keyboard_settings_target(is_gnome: bool, is_kde: bool) -> KeyboardSettingsTar
 enum ShortcutAction {
     Snip,
     Paste,
+    Clipboard,
     QuickSavePath,
 }
 
@@ -167,6 +168,12 @@ struct PreferencesApp {
     record_error: Option<(ShortcutAction, String)>,
     discard_confirm: bool,
     restore_confirm: bool,
+    clear_clipboard_confirm: bool,
+    clipboard_notice: Option<String>,
+    #[cfg(target_os = "linux")]
+    clipboard_capture_status: Option<crate::clipboard_history::CaptureStatus>,
+    #[cfg(target_os = "linux")]
+    clipboard_count: usize,
     /// 用户已经确认放弃修改或保存成功：下一次 Close 请求直接放行。
     close_approved: bool,
     closing: bool,
@@ -214,6 +221,14 @@ impl PreferencesApp {
             record_error: None,
             discard_confirm: false,
             restore_confirm: false,
+            clear_clipboard_confirm: false,
+            clipboard_notice: None,
+            #[cfg(target_os = "linux")]
+            clipboard_capture_status: crate::clipboard_history::read_capture_status(),
+            #[cfg(target_os = "linux")]
+            clipboard_count: crate::clipboard_history::store::load_entries()
+                .map(|entries| entries.len())
+                .unwrap_or(0),
             close_approved: false,
             closing: false,
             save_error: None,
@@ -334,6 +349,13 @@ impl PreferencesApp {
         self.last_hotkey_refresh = Instant::now();
         self.daemon_running = daemon_running_at(&config::lock_path());
         self.hotkey_status = crate::hotkey_runtime::load();
+        #[cfg(target_os = "linux")]
+        {
+            self.clipboard_capture_status = crate::clipboard_history::read_capture_status();
+            self.clipboard_count = crate::clipboard_history::store::load_entries()
+                .map(|entries| entries.len())
+                .unwrap_or(0);
+        }
     }
 
     /// 标题栏未保存标记：底部也有文字，但标题在任务栏里也看得到。
@@ -763,11 +785,82 @@ impl PreferencesApp {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    fn section_clipboard_history(&mut self, ui: &mut egui::Ui, errors: &[FieldError]) {
+        section(ui, "剪贴板历史");
+        form_hint(
+            ui,
+            "后台记录复制的纯文本与位图图片（不保存 HTML/文件列表）；重复内容会提前到最前。",
+        );
+        ui.add_space(4.0);
+        form_row(ui, "启用记录", |ui| {
+            ui.checkbox(
+                &mut self.draft.values.clipboard_history_enabled,
+                "记录复制到系统剪贴板的文本和图片",
+            );
+        });
+        form_hint(
+            ui,
+            "关闭后停止记录新内容，已有历史保留；守护进程运行时通过 XFixes 事件监听 CLIPBOARD。",
+        );
+        ui.add_space(4.0);
+        form_row(ui, "最大条数", |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.draft.values.clipboard_max_items)
+                    .desired_width(FIELD_SHORT),
+            );
+        });
+        form_hint(
+            ui,
+            "默认 500，范围 1–5000；总容量固定 200MB，超出按最旧淘汰；单条上限 50MB。",
+        );
+        show_field_errors(ui, errors, Field::ClipboardMaxItems);
+        ui.add_space(4.0);
+        form_row(ui, "捕获状态", |ui| {
+            if !self.daemon_running {
+                ui.label("守护进程未运行；启动后才会记录");
+            } else {
+                match &self.clipboard_capture_status {
+                    Some(status) if status.error.is_some() => {
+                        let color = ui.visuals().error_fg_color;
+                        ui.colored_label(
+                            color,
+                            status.error.as_deref().unwrap_or("监听不可用"),
+                        );
+                    }
+                    Some(status) if status.state == "watching" => {
+                        let last = status
+                            .last_capture
+                            .map(|_| "；已有捕获记录")
+                            .unwrap_or("");
+                        ui.colored_label(
+                            egui::Color32::from_rgb(0, 140, 0),
+                            format!("后台监听中{last}"),
+                        );
+                    }
+                    Some(_) | None => {
+                        ui.label("等待监听器上报…");
+                    }
+                }
+            }
+        });
+        form_row(ui, "已有条目", |ui| {
+            ui.monospace(format!("{} 条", self.clipboard_count));
+            if ui.button("清空剪贴板历史…").clicked() {
+                self.clear_clipboard_confirm = true;
+            }
+        });
+        if let Some(notice) = &self.clipboard_notice {
+            form_hint(ui, notice);
+        }
+        ui.add_space(8.0);
+    }
+
     fn section_hotkeys(&mut self, ui: &mut egui::Ui, errors: &[FieldError]) {
         section(ui, "快捷键");
         form_hint(
             ui,
-            "只有「截图」「贴图」两个全局热键，默认 F1 / F3；字母、数字、空格等可打印键必须搭配修饰键。",
+            "全局热键：截图（默认 F1）、贴图（默认 F3）、剪贴板历史（默认 Alt+V）；字母、数字、空格等可打印键必须搭配修饰键。",
         );
         ui.add_space(6.0);
 
@@ -818,6 +911,12 @@ impl PreferencesApp {
             self.hotkey_status.as_ref(),
             HotkeyAction::Paste,
         );
+        let clipboard_view = describe_hotkey(
+            self.daemon_running,
+            wayland,
+            self.hotkey_status.as_ref(),
+            HotkeyAction::Clipboard,
+        );
 
         self.hotkey_row(
             ui,
@@ -833,6 +932,14 @@ impl PreferencesApp {
             &warnings,
             Some(&paste_view),
             ShortcutAction::Paste,
+        );
+        ui.add_space(6.0);
+        self.hotkey_row(
+            ui,
+            errors,
+            &warnings,
+            Some(&clipboard_view),
+            ShortcutAction::Clipboard,
         );
         ui.add_space(10.0);
         form_hint(
@@ -1026,6 +1133,40 @@ impl PreferencesApp {
     }
 
     fn show_modals(&mut self, ctx: &egui::Context) {
+        if self.clear_clipboard_confirm {
+            let response = egui::Modal::new(egui::Id::new("clear-clipboard-history")).show(ctx, |ui| {
+                ui.heading("清空剪贴板历史？");
+                ui.label(format!(
+                    "将删除全部 {} 条记录及保存的内容文件，且无法恢复。",
+                    self.clipboard_count
+                ));
+                ui.add_space(8.0);
+                let mut clear = false;
+                let mut cancel = false;
+                ui.horizontal(|ui| {
+                    clear = ui.button("清空").clicked();
+                    cancel = ui.button("取消").clicked();
+                });
+                (clear, cancel)
+            });
+            let (clear, cancel) = response.inner;
+            if clear {
+                self.clear_clipboard_confirm = false;
+                match crate::clipboard_history::store::clear() {
+                    Ok(count) => {
+                        self.clipboard_count = 0;
+                        self.clipboard_notice = Some(format!("已清空 {count} 条剪贴板历史"));
+                    }
+                    Err(err) => {
+                        self.clipboard_notice = Some(format!("清空失败：{err:#}"));
+                    }
+                }
+            } else if cancel || response.should_close() {
+                self.clear_clipboard_confirm = false;
+            }
+            return;
+        }
+
         if self.discard_confirm {
             let response = egui::Modal::new(egui::Id::new("discard-changes")).show(ctx, |ui| {
                 ui.heading("放弃未保存的修改？");
@@ -1104,6 +1245,8 @@ impl eframe::App for PreferencesApp {
                     self.show_hints(ui, &hints);
                     self.section_common(ui, &errors);
                     self.section_history(ui, &errors);
+                    #[cfg(target_os = "linux")]
+                    self.section_clipboard_history(ui, &errors);
                     self.section_pin(ui, &errors);
                     self.section_ocr(ui, &errors);
                     self.section_hotkeys(ui, &errors);
@@ -1149,6 +1292,7 @@ fn action_field(action: ShortcutAction) -> Field {
     match action {
         ShortcutAction::Snip => Field::SnipHotkey,
         ShortcutAction::Paste => Field::PasteHotkey,
+        ShortcutAction::Clipboard => Field::ClipboardHotkey,
         ShortcutAction::QuickSavePath => Field::QuickSavePathHotkey,
     }
 }
@@ -1157,6 +1301,7 @@ fn action_label(action: ShortcutAction) -> &'static str {
     match action {
         ShortcutAction::Snip => "截图热键",
         ShortcutAction::Paste => "贴图热键",
+        ShortcutAction::Clipboard => "剪贴板历史热键",
         ShortcutAction::QuickSavePath => "快速保存并复制路径",
     }
 }
@@ -1165,6 +1310,7 @@ fn action_value(draft: &Draft, action: ShortcutAction) -> &str {
     match action {
         ShortcutAction::Snip => &draft.values.snip_hotkey,
         ShortcutAction::Paste => &draft.values.paste_hotkey,
+        ShortcutAction::Clipboard => &draft.values.clipboard_hotkey,
         ShortcutAction::QuickSavePath => &draft.values.quick_save_path_hotkey,
     }
 }
@@ -1173,6 +1319,7 @@ fn set_hotkey(draft: &mut Draft, action: ShortcutAction, text: String) {
     match action {
         ShortcutAction::Snip => draft.values.snip_hotkey = text,
         ShortcutAction::Paste => draft.values.paste_hotkey = text,
+        ShortcutAction::Clipboard => draft.values.clipboard_hotkey = text,
         ShortcutAction::QuickSavePath => draft.values.quick_save_path_hotkey = text,
     }
 }

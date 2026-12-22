@@ -237,14 +237,21 @@ fn backup_corrupt(root: &Path, path: &Path) {
 }
 
 pub(super) fn unique_id() -> String {
+    // 进程内计数不能省：Windows 的时钟分辨率下，多个线程可能拿到相同的
+    // 纳秒值；同进程同一时间戳曾让并发写入复用同一底图文件名，索引有 4 条
+    // 记录、回放却按底图去重成 3 条（CI 实测偶发）。跨进程仍由 pid 区分。
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     format!(
-        "{}-{}-{}",
+        "{}-{}-{}-{}",
         now.as_secs(),
         now.subsec_nanos(),
-        std::process::id()
+        std::process::id(),
+        seq
     )
 }
 

@@ -293,9 +293,33 @@ struct X11TextOwner {
     text: String,
 }
 
+/// 创建 X11 selection 拥有者所需的环境部分；与文本分开是为了在持有文本
+/// `String` 时可以先建好连接并直接 move 文本，避免成功路径再 clone 50MB。
+#[cfg(target_os = "linux")]
+struct X11TextOwnerParts {
+    connection: x11rb::rust_connection::RustConnection,
+    clipboard: u32,
+    targets: u32,
+    target_atoms: [u32; 6],
+}
+
 #[cfg(target_os = "linux")]
 impl X11TextOwner {
-    fn start(text: String) -> Result<Self> {
+    /// 失败时把 `text` 原样带回，便于调用方回退到 arboard 而无需重新读取 stdin。
+    fn start(text: String) -> std::result::Result<Self, (String, anyhow::Error)> {
+        match Self::prepare() {
+            Ok(parts) => Ok(Self {
+                connection: parts.connection,
+                clipboard: parts.clipboard,
+                targets: parts.targets,
+                target_atoms: parts.target_atoms,
+                text,
+            }),
+            Err(err) => Err((text, err)),
+        }
+    }
+
+    fn prepare() -> Result<X11TextOwnerParts> {
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
 
@@ -347,12 +371,11 @@ impl X11TextOwner {
         if owner != window {
             anyhow::bail!("无法取得 X11 剪贴板所有权");
         }
-        Ok(Self {
+        Ok(X11TextOwnerParts {
             connection,
             clipboard,
             targets,
             target_atoms,
-            text,
         })
     }
 
@@ -413,14 +436,7 @@ impl X11TextOwner {
                 )
                 .is_ok()
         } else if self.target_atoms.contains(&request.target) {
-            self.connection
-                .change_property8(
-                    PropMode::REPLACE,
-                    request.requestor,
-                    property,
-                    request.target,
-                    self.text.as_bytes(),
-                )
+            self.write_text_property(request.requestor, property, request.target)
                 .is_ok()
         } else {
             false
@@ -440,6 +456,57 @@ impl X11TextOwner {
         self.connection.flush().context("刷新 X11 剪贴板响应失败")?;
         Ok(())
     }
+
+    /// 把完整文本写入请求者属性；超过 X11 服务器单次最大请求长度时分块。
+    ///
+    /// X11 协议的 ChangeProperty 单次请求受服务器最大请求长度限制（常见约
+    /// 16MB，见 BigRequests）；剪贴板历史单条上限 50MB，直接一次写入会被
+    /// x11rb 长度校验拒绝，目标应用拿到 `property = NONE` 导致粘贴失败。
+    /// 属性是原始字节流，可跨 UTF-8 字符边界分块：首块 REPLACE，后续 APPEND，
+    /// 客户端收到 SelectionNotify 后一次读到的仍是完整文本。
+    fn write_text_property(&self, requestor: u32, property: u32, target: u32) -> Result<()> {
+        use x11rb::connection::{Connection as _, RequestConnection as _};
+        use x11rb::protocol::xproto::PropMode;
+        use x11rb::wrapper::ConnectionExt as _;
+
+        let bytes = self.text.as_bytes();
+        let chunk_size = x11_text_chunk_size(self.connection.maximum_request_bytes())
+            .ok_or_else(|| anyhow::anyhow!("X11 服务器最大请求长度过小，无法写入属性"))?;
+        if bytes.len() <= chunk_size {
+            self.connection.change_property8(
+                PropMode::REPLACE,
+                requestor,
+                property,
+                target,
+                bytes,
+            )?;
+            return Ok(());
+        }
+        let mut first = true;
+        for chunk in bytes.chunks(chunk_size) {
+            let mode = if first {
+                PropMode::REPLACE
+            } else {
+                PropMode::APPEND
+            };
+            self.connection
+                .change_property8(mode, requestor, property, target, chunk)?;
+            // 大文本分块时逐块刷出，避免所有块同时滞留在连接写缓冲里。
+            self.connection
+                .flush()
+                .context("刷新 X11 剪贴板属性分块失败")?;
+            first = false;
+        }
+        Ok(())
+    }
+}
+
+/// 单次 ChangeProperty 可携带的最大文本字节数；按 4 字节对齐并保留 64 字节
+/// 请求头/填充余量，确保加上协议开销后不超过服务器最大请求长度。
+#[cfg(target_os = "linux")]
+fn x11_text_chunk_size(max_request_bytes: usize) -> Option<usize> {
+    let chunk = max_request_bytes.saturating_sub(64) & !3;
+    (chunk > 0).then_some(chunk)
 }
 
 #[cfg(target_os = "linux")]
@@ -471,17 +538,21 @@ pub fn serve_text_owner() -> Result<()> {
             // arboard 的 X11 后端缺少 text/plain，Wayland 下的 Chromium/Edge
             // 无法粘贴文字。连接/建窗失败再退回 arboard，兼容无 XWayland 的
             // wlroots 等支持 data-control 的纯 Wayland 合成器。
-            if std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty()) {
-                match X11TextOwner::start(text.clone()) {
+            // 成功时直接 move 整个 String，避免大文本额外 clone 一份。
+            let text = if std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty()) {
+                match X11TextOwner::start(text) {
                     Ok(owner) => {
                         report_owner_ready()?;
                         return owner.serve();
                     }
-                    Err(_) => {
+                    Err((text, _)) => {
                         // 已确认临时创建窗口失败，没有对外宣布就绪前可以安全回退。
+                        text
                     }
                 }
-            }
+            } else {
+                text
+            };
 
             use arboard::SetExtLinux as _;
 
@@ -534,6 +605,25 @@ mod tests {
         assert!(X11_TEXT_TARGET_NAMES.contains(&&b"text/plain;charset=utf-8"[..]));
         assert!(X11_TEXT_TARGET_NAMES.contains(&&b"UTF8_STRING"[..]));
         assert_eq!(X11_TEXT_TARGET_NAMES.len(), 6);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn x11_text_chunk_size_splits_large_text_within_request_limit() {
+        // 本机 Xorg 常见上限约 16MB；分块后每块加上协议余量必须仍不超过上限。
+        let limit = 16_777_212;
+        let chunk = x11_text_chunk_size(limit).unwrap();
+        assert_eq!(chunk, (limit - 64) & !3);
+        assert!(chunk + 64 <= limit);
+        assert_eq!(x11_text_chunk_size(64), None);
+
+        let small_limit = 1024;
+        let chunk = x11_text_chunk_size(small_limit).unwrap();
+        assert_eq!(chunk, 960);
+        let data = vec![b'x'; chunk * 2 + 7];
+        let lens: Vec<usize> = data.chunks(chunk).map(|c| c.len()).collect();
+        assert_eq!(lens, vec![chunk, chunk, 7]);
+        assert_eq!(lens.iter().sum::<usize>(), data.len());
     }
 
     #[cfg(target_os = "linux")]

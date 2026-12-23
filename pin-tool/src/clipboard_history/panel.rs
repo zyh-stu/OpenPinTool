@@ -18,6 +18,9 @@ const WINDOW_TITLE: &str = "剪贴板历史";
 const PANEL_SIZE: [f32; 2] = [860.0, 540.0];
 const LIST_WIDTH: f32 = 340.0;
 const SEARCH_PREVIEW_CHARS: usize = 5000;
+/// 文本预览最多读取的前缀字节数：5000 个字符最坏 UTF-8 4 字节/字符，20KB
+/// 足够，留到 64KB 兼顾小文件与截断判断，避免为预览读取整段 50MB 正文。
+const TEXT_PREVIEW_MAX_BYTES: usize = 64 * 1024;
 
 enum Control {
     Toggle,
@@ -656,7 +659,15 @@ impl PanelApp {
         };
         let result = match entry.kind {
             ItemKind::Text => {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
+                // 正常条目一定是捕获时写入的合法 UTF-8；直接移动 Vec 免去
+                // 50MB 级文本的额外 String 分配与复制，损坏数据才退回 lossy。
+                let text = match String::from_utf8(bytes) {
+                    Ok(text) => text,
+                    Err(err) => {
+                        let bytes = err.into_bytes();
+                        String::from_utf8_lossy(&bytes).into_owned()
+                    }
+                };
                 crate::clipboard::set_text(&text)
             }
             ItemKind::Image => match image::load_from_memory(&bytes) {
@@ -711,36 +722,50 @@ impl PanelApp {
         self.preview_text_truncated = false;
         self.preview_image = None;
         self.preview_error = None;
-        let bytes = match store::read_blob_at(&self.root, &entry) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                self.preview_error = Some(format!("读取内容失败：{err:#}"));
-                return;
-            }
-        };
         match entry.kind {
             ItemKind::Text => {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let (bytes, more) = match store::read_blob_prefix_at(
+                    &self.root,
+                    &entry,
+                    TEXT_PREVIEW_MAX_BYTES,
+                ) {
+                    Ok(result) => result,
+                    Err(err) => {
+                        self.preview_error = Some(format!("读取内容失败：{err:#}"));
+                        return;
+                    }
+                };
+                let text = store::decode_text_prefix(&bytes);
                 let mut chars = text.chars();
                 let shown: String = chars.by_ref().take(SEARCH_PREVIEW_CHARS).collect();
-                self.preview_text_truncated = chars.next().is_some();
+                // 文件还有后续字节，或已读前缀本身就超过展示上限，都视为截断。
+                self.preview_text_truncated = more || chars.next().is_some();
                 self.preview_text = Some(shown);
             }
-            ItemKind::Image => match image::load_from_memory(&bytes) {
-                Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let color = egui::ColorImage::from_rgba_unmultiplied(
-                        [rgba.width() as usize, rgba.height() as usize],
-                        rgba.as_raw(),
-                    );
-                    self.preview_image = Some(ctx.load_texture(
-                        format!("clipboard-preview-{}", entry.id),
-                        color,
-                        egui::TextureOptions::LINEAR,
-                    ));
+            ItemKind::Image => {
+                let bytes = match store::read_blob_at(&self.root, &entry) {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        self.preview_error = Some(format!("读取内容失败：{err:#}"));
+                        return;
+                    }
+                };
+                match image::load_from_memory(&bytes) {
+                    Ok(img) => {
+                        let rgba = img.to_rgba8();
+                        let color = egui::ColorImage::from_rgba_unmultiplied(
+                            [rgba.width() as usize, rgba.height() as usize],
+                            rgba.as_raw(),
+                        );
+                        self.preview_image = Some(ctx.load_texture(
+                            format!("clipboard-preview-{}", entry.id),
+                            color,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                    Err(err) => self.preview_error = Some(format!("图片解码失败：{err}")),
                 }
-                Err(err) => self.preview_error = Some(format!("图片解码失败：{err}")),
-            },
+            }
         }
     }
 

@@ -285,6 +285,44 @@ pub fn read_blob_at(root: &Path, entry: &Entry) -> Result<Vec<u8>> {
     std::fs::read(&path).with_context(|| format!("无法读取剪贴板历史内容 {}", path.display()))
 }
 
+/// 只读取条目正文开头的 `max_bytes` 字节，返回 `(前缀, 是否还有更多数据)`。
+///
+/// 面板预览只需要前 5000 个字符；大文本条目若整块读取，单次切换选中项就会
+/// 分配并复制整段正文（50MB 时约 100MB 峰值、近百毫秒卡顿）。限制读取长度后
+/// 预览成本只与固定前缀大小有关。
+pub fn read_blob_prefix_at(
+    root: &Path,
+    entry: &Entry,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool)> {
+    use std::io::Read as _;
+    let path = blob_path(root, &entry.file)
+        .ok_or_else(|| anyhow!("剪贴板历史条目的文件名非法：{}", entry.file))?;
+    let file = std::fs::File::open(&path)
+        .with_context(|| format!("无法读取剪贴板历史内容 {}", path.display()))?;
+    let mut buffer = Vec::with_capacity(max_bytes.min(64 * 1024).saturating_add(1));
+    file.take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut buffer)
+        .with_context(|| format!("无法读取剪贴板历史内容 {}", path.display()))?;
+    let truncated = buffer.len() > max_bytes;
+    if truncated {
+        buffer.truncate(max_bytes);
+    }
+    Ok((buffer, truncated))
+}
+
+/// 解码文本前缀；若字节在 UTF-8 字符中间被截断，丢掉末尾不完整序列而不是
+/// 产生 U+FFFD 替换字符。真正损坏的中间字节仍按 lossy 规则处理。
+pub fn decode_text_prefix(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(err) if err.error_len().is_none() => {
+            String::from_utf8_lossy(&bytes[..err.valid_up_to()]).into_owned()
+        }
+        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// 默认目录下读取全文。
 pub fn read_entry_bytes(entry: &Entry) -> Result<Vec<u8>> {
     read_blob_at(&default_root(), entry)
@@ -511,5 +549,28 @@ mod tests {
         assert!(blob_path(root, "../evil").is_none());
         assert!(blob_path(root, "a/b").is_none());
         assert!(blob_path(root, "abc.png").is_some());
+    }
+
+    #[test]
+    fn reads_blob_prefix_and_keeps_utf8_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let text = "中文中文中文";
+        let entry = match add_capture_at(root, text_capture(text), 10).unwrap() {
+            AddOutcome::Added(entry) => entry,
+            AddOutcome::Skipped(reason) => panic!("{reason}"),
+        };
+        // 4 字节刚好落在第二个“中”的 UTF-8 序列中间。
+        let (head, more) = read_blob_prefix_at(root, &entry, 4).unwrap();
+        assert!(more);
+        assert_eq!(head.len(), 4);
+        assert_eq!(decode_text_prefix(&head), "中");
+
+        let (full, more) = read_blob_prefix_at(root, &entry, 1024).unwrap();
+        assert!(!more);
+        assert_eq!(decode_text_prefix(&full), text);
+
+        // 真正的非法字节仍按 lossy 处理，不 panic。
+        assert!(decode_text_prefix(&[0xff, b'a']).contains('a'));
     }
 }

@@ -797,12 +797,13 @@ impl PinApp {
         }
     }
 
-    /// 右键菜单「复制图片路径」：复制一个外部程序能直接打开的绝对路径。
+    /// 右键菜单「复制图片路径」：复制 `@` 开头、外部程序可直接打开的绝对路径纯文本。
     ///
-    /// 用户文件贴图（`ephemeral=false`）直接复制原文件绝对路径；截图/剪贴板
-    /// 贴图的 `spec.file` 是缓存里的自定义 `.pinraw`（会随销毁/TTL 消失，且
-    /// 不是标准图片格式），必须先按当前所见导出 PNG 到 Quick Save 目录，再复制
-    /// 该 PNG 路径。只有保存和写剪贴板都成功才提示成功，失败时不改剪贴板。
+    /// 用户文件贴图（`ephemeral=false`）复制原文件路径；截图/剪贴板贴图的
+    /// `spec.file` 是缓存里的自定义 `.pinraw`（会随销毁/TTL 消失，且不是标准
+    /// 图片格式），必须先按当前所见导出 PNG 到 Quick Save 目录，再复制该 PNG 的
+    /// `@` 开头路径（与截图 Ctrl+B 一致，避免接收端把裸路径自动识别成附件）。
+    /// 只有保存和写剪贴板都成功才提示成功，失败时不改剪贴板。
     fn copy_image_path(&mut self) {
         let path = if self.spec.ephemeral {
             let cfg = crate::config::load();
@@ -816,7 +817,7 @@ impl PinApp {
         } else {
             self.spec.file.clone()
         };
-        let text = match crate::fsutil::absolute_path_text(&path) {
+        let text = match crate::fsutil::at_path_text(&path) {
             Ok(text) => text,
             Err(err) => {
                 self.set_toast(format!("无法获取绝对路径：{err}"));

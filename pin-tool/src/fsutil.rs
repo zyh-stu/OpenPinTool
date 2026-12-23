@@ -185,11 +185,11 @@ pub fn absolute_path_text(path: &Path) -> Result<String> {
     Ok(normalized.to_string_lossy().into_owned())
 }
 
-/// 截图 `Ctrl+B` 写入剪贴板的 `@` 开头的路径文本（仍是纯文本，不带引号/换行）。
+/// 写入剪贴板的 `@` 开头的路径文本（仍是纯文本，不带引号/换行）。
 ///
 /// 有些接收端（如 opencode）会把“看起来是已存在本地图片文件的裸绝对路径”自动转成
 /// 图片附件；加 `@` 前缀后它按普通文本插入，同时路径本体保持可读的绝对路径。
-/// 贴图右键「复制图片路径」仍是裸路径，不走这个函数。
+/// 截图 `Ctrl+B` 与贴图右键「复制图片路径」共用这一格式。
 pub fn at_path_text(path: &Path) -> Result<String> {
     absolute_path_text(path).map(|text| format!("@{text}"))
 }

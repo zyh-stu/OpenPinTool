@@ -465,7 +465,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 
 | 输出 | 逻辑 |
 | --- | --- |
-| 剪贴板 | `arboard` 写入 RGBA；Linux 上剪贴板内容由进程持有，写入时启动 `__clipboard-image` / `__clipboard-text` 子进程代持并应答 X11/Wayland 请求，直到被新内容覆盖；文本在 `DISPLAY` 可用时由 `X11TextOwner`（`x11rb`）自持 X11 CLIPBOARD，声明 `UTF8_STRING` / `text/plain;charset=utf-8` / `text/plain;charset=UTF-8` / `text/plain` / `STRING` / `TEXT`（兼容原生 Wayland 的 Chromium/Edge 只请求 `text/plain`），无 DISPLAY 时才走 arboard Wayland data-control；Windows/macOS 直接写入系统剪贴板 |
+| 剪贴板 | `arboard` 写入 RGBA；Linux 上剪贴板内容由进程持有，写入时启动 `__clipboard-image` / `__clipboard-text` 子进程代持并应答 X11/Wayland 请求，直到被新内容覆盖；文本在 `DISPLAY` 可用时由 `X11TextOwner`（`x11rb`）自持 X11 CLIPBOARD，声明 `UTF8_STRING` / `text/plain;charset=utf-8` / `text/plain;charset=UTF-8` / `text/plain` / `STRING` / `TEXT`（兼容原生 Wayland 的 Chromium/Edge 只请求 `text/plain`），无 DISPLAY 时才走 arboard Wayland data-control；文本超过 X11 单次属性请求上限时按 `REPLACE`+`APPEND` 分块写入，避免大文本粘贴失败；Windows/macOS 直接写入系统剪贴板 |
 | Quick Save | `~/图片/PinTool/PinTool_时间戳.png`（本地时区） |
 | 快速保存并复制路径 | 截图界面内快捷键（默认 `Ctrl+B`，配置字段 `quick_save_path_hotkey`，首选项可改绑）；先按 Quick Save 保存 PNG，成功后再把保存文件的 `@` 开头绝对路径纯文本写入剪贴板（覆盖原剪贴板，不加引号/换行，如 `@/home/.../PinTool_xxx.png`、`@C:\...\PinTool_xxx.png`）；保存失败时不改剪贴板；Linux 仍由 `__clipboard-text` 子进程代持。手改配置非法、占用界面保留键（`Ctrl+C/S/X/V/Z`、`Ctrl+Shift+Z`、`F3`）或与当前全局截图/贴图热键冲突时，启动回退默认 `Ctrl+B` 并写 stderr/debug 日志 |
 | 贴图 | 写临时原图（`.pinraw`），spawn `__pin`，并**同时复制剪贴板**；长图高于屏幕时初始缩放适配屏高（最低 10%），普通截图 1:1 |
@@ -749,7 +749,8 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   Windows `%LOCALAPPDATA%\pin-tool\clipboard-history\`，也可由 `clipboard_history_dir` 指定任意绝对路径
   （`index.json` + `blobs/<sha256>.<ext>`，原子写 0600）。捕获每次读取最新配置并直接把该路径传给
   `add_capture_at`；面板每次显示/重载记录当时目录，读写删除都作用在同一目录；CLI 每次按配置目录打开。
-  更换目录只影响之后的读写，不迁移或删除旧目录内容。SHA-256 全局去重：重复内容删除旧元数据
+  更换目录只影响之后的读写，不迁移或删除旧目录内容。SHA-256 全局去重（复用 `ureq -> rustls`
+  已引入的 `ring`，不新增发布包依赖）：重复内容删除旧元数据
   后插到最新；默认最多 500 条、总容量固定 200MB，超限淘汰最旧并回收未引用内容文件。
   单条上限 50MB：图片超限时若剪贴板同时提供纯链接文本（去空白后单行、≤8KB、`http/https/ftp://`
   开头且无空白）则只记录该链接，否则跳过且不改已有历史。OpenPinTool 自己的复制（截图、OCR、
@@ -762,6 +763,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   搜索大小写不敏感子串匹配（仅匹配列表预览，与 cliphist 一致）；`↑/↓` 与 `Ctrl+P/N` 移动，
   `Enter`/双击写回剪贴板并关闭，`Esc` 关闭；搜索为空时 `Delete` 删除选中项，`Ctrl+Delete` 始终可删。
   写回只调用既有 `clipboard::set_text/set_image`（Linux 仍由长命持有子进程代持，Windows 直接写系统剪贴板），不注入按键。
+  文本预览只读取开头 64KiB 前缀并最多展示 5000 字符，避免大文本整条读入；写回文本直接移动字节缓冲。
 - **窗口位置**：UOS/X11 使用普通 X11 窗口，按 X11 指针所在 xcap 显示器与 `_NET_WORKAREA` 交集
   居中；通过 `_NET_WM_PID` 找到自身窗口发 `_NET_WM_STATE` 添加
   `_NET_WM_STATE_SKIP_TASKBAR`/`_NET_WM_STATE_SKIP_PAGER`（winit 的 `with_taskbar` 只在 Windows
@@ -776,7 +778,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 - **CLI**：`pin-tool clipboard list`（`<id>\t<预览>`，图片预览为 `[[ binary data <size> png WxH ]]`）、
   `decode <id>`（stdout 原始字节）、`delete <id...>`、`clear`。隐藏入口 `__clipboard-panel` 由
   daemon/toggle 启动，直接调用不会依赖外部工具。
-- **测试边界**：`store` / `hash` / `is_pure_url` / 热键决策有单元测试；面板、托盘点击、输入法、
+- **测试边界**：`store`（含前缀读取/多字节边界） / `hash` / `clipboard`（X11 分块上限） / `is_pure_url` / 热键决策有单元测试；面板、托盘点击、输入法、
   X11 监听与 UOS DDE 窗口层级属于实机手动项（见 `docs/linux-verification.md`），不注入鼠标事件。
   Windows 侧在同一套逻辑上新增 `Win32_System_DataExchange` 剪贴板监听，需在 Win10/11 实机回归。
 

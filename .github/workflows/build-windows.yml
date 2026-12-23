@@ -118,15 +118,46 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           name: pin-tool-windows-x64
           path: dist
 
+      - name: 从 CHANGELOG.md 生成 Release Notes
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          python3 - "$version" "$GITHUB_REPOSITORY" > release-notes.md <<'PY'
+          import sys
+          from pathlib import Path
+
+          version, repo = sys.argv[1], sys.argv[2]
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          heading = f"## [{version}]"
+          start = text.find(heading)
+          if start < 0:
+              raise SystemExit(f"CHANGELOG.md 缺少 {heading} 段")
+          lines = text[start:].splitlines()
+          out = [lines[0]]
+          for line in lines[1:]:
+              if line.startswith("## ["):
+                  break
+              if line.startswith("> 验证范围"):
+                  continue
+              out.append(line)
+          body = "\n".join(out).rstrip()
+          print(body)
+          print(f"\n**完整变更**：https://github.com/{repo}/blob/v{version}/CHANGELOG.md")
+          PY
+          test -s release-notes.md
+
       - name: 发布到 GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
-          # release job 不 checkout 仓库，gh 没有 .git 上下文，必须显式指定仓库。
+          # release job 不 checkout 仓库时 gh 没有 .git 上下文，必须显式指定仓库；
+          # 本 job 已 checkout 以读取 CHANGELOG.md，仍保留以便 upload/edit 定位仓库。
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -137,7 +168,7 @@ jobs:
           ready=0
           for attempt in $(seq 1 15); do
             if gh release view "$tag" >/dev/null 2>&1; then ready=1; break; fi
-            gh release create "$tag" --draft --title "$tag" --generate-notes >/dev/null 2>&1 || true
+            gh release create "$tag" --draft --title "$tag" --notes-file release-notes.md >/dev/null 2>&1 || true
             sleep 2
           done
           [ "$ready" = 1 ] || { echo "无法创建或找到 draft release：$tag" >&2; exit 1; }
@@ -161,7 +192,9 @@ jobs:
               grep -Fxq -- "$name" <<<"$assets" || missing=1
             done
             if [ "$missing" = 0 ]; then
-              if gh release edit "$tag" --draft=false; then
+              # 先同步 CHANGELOG 正文再解除草稿；发布后受不可变 Release 限制不能再改。
+              if gh release edit "$tag" --notes-file release-notes.md &&
+                gh release edit "$tag" --draft=false; then
                 published=1
                 break
               fi

@@ -51,6 +51,10 @@ pub struct Config {
     /// 剪贴板历史最多保留的条数（默认 500）；总容量上限固定 200MB。
     #[serde(default = "default_clipboard_max_items")]
     pub clipboard_max_items: usize,
+    /// 剪贴板历史数据目录（`index.json` 与 `blobs/`）。默认放在平台本地数据目录，
+    /// 可在首选项修改；修改只影响之后的读写，不自动迁移或删除旧目录。
+    #[serde(default = "default_clipboard_history_dir")]
+    pub clipboard_history_dir: PathBuf,
     /// 截图界面内「快速保存并复制路径」快捷键（默认 `Ctrl+B`）。
     ///
     /// 它只在截图覆盖层内生效，不是全局热键；非法或与界面保留键/全局热键
@@ -160,6 +164,7 @@ impl Default for Config {
             clipboard_hotkey: default_clipboard_hotkey(),
             clipboard_history_enabled: default_clipboard_history_enabled(),
             clipboard_max_items: default_clipboard_max_items(),
+            clipboard_history_dir: default_clipboard_history_dir(),
             quick_save_path_hotkey: default_quick_save_path_hotkey(),
             hotkey_backend: default_hotkey_backend(),
             ocr_api_key: String::new(),
@@ -357,9 +362,15 @@ pub fn default_history_dir() -> PathBuf {
     Dirs::system().history_dir()
 }
 
-/// 剪贴板历史目录（`$XDG_DATA_HOME/pin-tool/clipboard-history`）。
-pub fn clipboard_history_dir() -> PathBuf {
+/// 剪贴板历史的默认目录（Linux `$XDG_DATA_HOME/pin-tool/clipboard-history`，
+/// Windows `%LOCALAPPDATA%\pin-tool\clipboard-history`）。
+pub fn default_clipboard_history_dir() -> PathBuf {
     Dirs::system().clipboard_history_dir()
+}
+
+/// 当前配置生效的剪贴板历史目录（读取配置并展开 `~`）。
+pub fn clipboard_history_dir() -> PathBuf {
+    load().clipboard_history_dir
 }
 
 pub fn config_path() -> PathBuf {
@@ -410,6 +421,10 @@ mod path_tests {
             PathBuf::from("C:\\Users\\u\\AppData\\Local\\pin-tool\\history")
         );
         assert_eq!(
+            d.clipboard_history_dir(),
+            PathBuf::from("C:\\Users\\u\\AppData\\Local\\pin-tool\\clipboard-history")
+        );
+        assert_eq!(
             d.runtime_dir(),
             PathBuf::from("C:\\Users\\u\\AppData\\Local\\pin-tool\\runtime")
         );
@@ -432,10 +447,18 @@ mod path_tests {
             d.history_dir(),
             PathBuf::from("C:\\Users\\u\\AppData\\Roaming\\pin-tool\\history")
         );
+        assert_eq!(
+            d.clipboard_history_dir(),
+            PathBuf::from("C:\\Users\\u\\AppData\\Roaming\\pin-tool\\clipboard-history")
+        );
         d.data = None;
         assert_eq!(
             d.history_dir(),
             PathBuf::from("C:\\Users\\u\\pin-tool\\history")
+        );
+        assert_eq!(
+            d.clipboard_history_dir(),
+            PathBuf::from("C:\\Users\\u\\pin-tool\\clipboard-history")
         );
     }
 
@@ -459,6 +482,10 @@ mod path_tests {
         assert_eq!(
             d.history_dir(),
             PathBuf::from("/home/u/.local/share/pin-tool/history")
+        );
+        assert_eq!(
+            d.clipboard_history_dir(),
+            PathBuf::from("/home/u/.local/share/pin-tool/clipboard-history")
         );
         assert_eq!(d.runtime_dir(), PathBuf::from("/run/user/1000/pin-tool"));
         assert_eq!(d.lock_path(), PathBuf::from("/run/user/1000/pin-tool.lock"));
@@ -577,6 +604,7 @@ pub fn load_with_warnings() -> (Config, Vec<LoadWarning>) {
     // 与 load() 一致：配置里允许写 `~/...`，启动时展开成绝对路径。
     config.quick_save_dir = expand_home(&config.quick_save_dir);
     config.history_dir = expand_home(&config.history_dir);
+    config.clipboard_history_dir = expand_home(&config.clipboard_history_dir);
     (config, warnings)
 }
 
@@ -915,6 +943,10 @@ mod tests {
         // 其余既有字段同样由 serde 默认值补齐。
         assert_eq!(config.pin_backend, "auto");
         assert_eq!(config.max_closed_images, 1);
+        assert_eq!(
+            config.clipboard_history_dir,
+            default_clipboard_history_dir()
+        );
     }
 
     #[test]
@@ -991,6 +1023,7 @@ mod tests {
         let config = Config {
             snip_hotkey: "Ctrl+Shift+F9".into(),
             paste_hotkey: "Alt+F3".into(),
+            clipboard_history_dir: PathBuf::from("/tmp/custom-clipboard"),
             autostart: true,
             ..Default::default()
         };
@@ -1000,6 +1033,10 @@ mod tests {
 
         assert_eq!(loaded.snip_hotkey, "Ctrl+Shift+F9");
         assert_eq!(loaded.paste_hotkey, "Alt+F3");
+        assert_eq!(
+            loaded.clipboard_history_dir,
+            PathBuf::from("/tmp/custom-clipboard")
+        );
         assert!(loaded.autostart);
         // 写出的文件必须仍是合法 JSON，且能再次反序列化。
         let text = std::fs::read_to_string(&path).unwrap();

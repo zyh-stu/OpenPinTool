@@ -7,7 +7,6 @@
 
 use anyhow::{Context, Result};
 use eframe::egui;
-#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -143,8 +142,7 @@ fn run_panel_linux() -> Result<()> {
                 .with_context(|| format!("无法监听面板控制通道 {}", path.display()))?
         }
         Err(err) => {
-            return Err(err)
-                .with_context(|| format!("无法监听面板控制通道 {}", path.display()))
+            return Err(err).with_context(|| format!("无法监听面板控制通道 {}", path.display()))
         }
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
@@ -443,6 +441,9 @@ fn center_position(size: [f32; 2]) -> Option<egui::Pos2> {
 
 struct PanelApp {
     rx: Receiver<Control>,
+    /// 本次加载所依据的数据目录；面板显示或删除后按最新配置刷新，避免
+    /// 读取/删除操作与列表来自不同目录。
+    root: PathBuf,
     entries: Vec<Entry>,
     filtered: Vec<usize>,
     selected: usize,
@@ -477,10 +478,12 @@ impl PanelApp {
         ctx_shared: Arc<Mutex<Option<egui::Context>>>,
         previous_active: Option<u32>,
     ) -> Self {
-        let entries = store::load_entries().unwrap_or_default();
+        let root = crate::config::clipboard_history_dir();
+        let entries = store::load_entries_at(&root).unwrap_or_default();
         let filtered: Vec<usize> = (0..entries.len()).collect();
         let app = Self {
             rx,
+            root,
             entries,
             filtered,
             selected: 0,
@@ -511,7 +514,8 @@ impl PanelApp {
     }
 
     fn reload(&mut self) {
-        match store::load_entries() {
+        self.root = crate::config::clipboard_history_dir();
+        match store::load_entries_at(&self.root) {
             Ok(entries) => self.entries = entries,
             Err(err) => {
                 self.status = Some(format!("读取历史失败：{err:#}"));
@@ -643,7 +647,7 @@ impl PanelApp {
         let Some(entry) = self.selected_entry().cloned() else {
             return;
         };
-        let bytes = match store::read_entry_bytes(&entry) {
+        let bytes = match store::read_blob_at(&self.root, &entry) {
             Ok(bytes) => bytes,
             Err(err) => {
                 self.status = Some(format!("读取条目失败：{err:#}"));
@@ -680,7 +684,7 @@ impl PanelApp {
         let Some(entry) = self.selected_entry().cloned() else {
             return;
         };
-        match store::delete_entry(entry.id) {
+        match store::delete_entry_at(&self.root, entry.id) {
             Ok(true) => {
                 self.reload();
                 self.status = Some("已删除选中条目".into());
@@ -707,7 +711,7 @@ impl PanelApp {
         self.preview_text_truncated = false;
         self.preview_image = None;
         self.preview_error = None;
-        let bytes = match store::read_entry_bytes(&entry) {
+        let bytes = match store::read_blob_at(&self.root, &entry) {
             Ok(bytes) => bytes,
             Err(err) => {
                 self.preview_error = Some(format!("读取内容失败：{err:#}"));

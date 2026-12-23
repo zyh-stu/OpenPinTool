@@ -124,8 +124,10 @@ Linux
 - 记录规则：位图图片优先于同时存在的纯文本；空内容不记录；同内容重复复制只保留最新位置。
   默认最多 500 条（首选项可调 1–5000），总容量 200MB，超出淘汰最旧；单条上限 50MB，
   超大图片若同时带有纯链接文本（整段只有一条 http/https/ftp 链接）则只记录该链接。
-- 首选项 → 剪贴板历史：可关闭记录（已有历史保留）、调整最大条数、查看监听状态并清空。
-  Linux 数据保存在 ~/.local/share/pin-tool/clipboard-history/，Windows 保存在
+- 首选项 → 剪贴板历史：可关闭记录（已有历史保留）、调整最大条数、查看监听状态并清空；
+  「历史目录」可改为任意绝对路径（支持 ~，保存时自动创建）。更换目录只影响之后的读写，
+  不会迁移或删除旧目录里的历史，清空只作用于已保存的当前目录。
+  默认 Linux 数据保存在 ~/.local/share/pin-tool/clipboard-history/，Windows 保存在
   %LOCALAPPDATA%\pin-tool\clipboard-history\，均与截图历史分开。
 - 现实限制：UOS 的 X11 桌面可直接记录；Ubuntu GNOME Wayland 依赖 XWayland，
   没有 XWayland 时只显示「监听不可用」原因，已有历史仍可查看/复制；Windows 10/11 使用
@@ -155,7 +157,7 @@ Linux
      X11 可稳定置顶、不占任务栏，非整数缩放时可能略模糊。切换只影响之后新贴出的图片。
    - 关闭贴图可恢复数：0–50，默认 1；0 表示关闭即销毁。只影响之后关闭的贴图。
 4. OCR：API Key、接口地址、模型、识别成功后自动复制，详见第五节。
-5. 剪贴板历史：启用记录开关、最大条数（默认 500）、监听状态/错误、清空历史（会先确认）。
+5. 剪贴板历史：启用记录开关、历史目录（支持 ~，换目录不迁移/删除旧历史）、最大条数（默认 500）、监听状态/错误、清空历史（会先确认，只清空已保存的当前目录）。
 6. 快捷键
    - 截图热键、贴图热键、剪贴板历史热键：默认 F1 / F3 / Alt+V，共三个全局动作（Linux 与 Windows）。
      可直接输入，也可点「录制」后按键（录制时按 Esc 取消）。字母、数字、空格、Tab 必须搭配
@@ -180,8 +182,9 @@ Linux
 - 数据位置与历史清理：
     Windows 历史、运行时与日志：%LOCALAPPDATA%\pin-tool\
     Linux 历史：~/.local/share/pin-tool/history/
-    Linux 剪贴板历史（扩展）：~/.local/share/pin-tool/clipboard-history/
-    Windows 剪贴板历史：%LOCALAPPDATA%\pin-tool\clipboard-history\
+    Linux 剪贴板历史（扩展，默认）：~/.local/share/pin-tool/clipboard-history/
+    Windows 剪贴板历史（默认）：%LOCALAPPDATA%\pin-tool\clipboard-history\
+    自定义剪贴板历史目录：首选项 → 剪贴板历史 → 历史目录（只影响之后读写）
     Linux 运行时：$XDG_RUNTIME_DIR/pin-tool/；调试日志：~/.cache/pin-tool/debug.log
     （Windows 调试日志：%LOCALAPPDATA%\pin-tool\debug.log）
   历史底图不会自动清理，占用较大时会提示。可在终端清理：

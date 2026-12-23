@@ -7,9 +7,10 @@
 //!
 //! 捕获失败只影响历史增长，绝不能让守护进程退出；状态写到运行时目录供首选项展示。
 
+use std::path::Path;
 use std::time::Duration;
 
-use super::status::{publish, read_status, now_secs};
+use super::status::{now_secs, publish, read_status};
 use super::store::{self, format_size, AddOutcome, Captured, MAX_ITEM_BYTES};
 
 /// 守护进程启动时调用一次；线程随守护进程退出。
@@ -231,7 +232,11 @@ fn capture_once() -> anyhow::Result<bool> {
             let png = encode_png(&img)?;
             if png.len() as u64 <= MAX_ITEM_BYTES {
                 let captured = Captured::image_png(png, img.width(), img.height());
-                return record_capture(captured, config.clipboard_max_items);
+                return record_capture(
+                    captured,
+                    &config.clipboard_history_dir,
+                    config.clipboard_max_items,
+                );
             }
             crate::debug_log!(
                 "clipboard-history: 图片 {} 超过单条上限，尝试只记录纯链接",
@@ -240,7 +245,11 @@ fn capture_once() -> anyhow::Result<bool> {
             if let Ok(text) = crate::clipboard::get_text() {
                 if is_pure_url(&text) {
                     let captured = Captured::text(&text);
-                    return record_capture(captured, config.clipboard_max_items);
+                    return record_capture(
+                        captured,
+                        &config.clipboard_history_dir,
+                        config.clipboard_max_items,
+                    );
                 }
             }
             return Ok(false);
@@ -268,11 +277,15 @@ fn capture_once() -> anyhow::Result<bool> {
         return Ok(false);
     }
     let captured = Captured::text(&text);
-    record_capture(captured, config.clipboard_max_items)
+    record_capture(
+        captured,
+        &config.clipboard_history_dir,
+        config.clipboard_max_items,
+    )
 }
 
-fn record_capture(captured: Captured, max_items: usize) -> anyhow::Result<bool> {
-    match store::add_capture(captured, max_items)? {
+fn record_capture(captured: Captured, root: &Path, max_items: usize) -> anyhow::Result<bool> {
+    match store::add_capture_at(root, captured, max_items)? {
         AddOutcome::Added(entry) => {
             crate::debug_log!(
                 "clipboard-history: 已记录 id={} kind={:?} size={}",

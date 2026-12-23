@@ -5,6 +5,7 @@
 //! 守护进程、截图或贴图主流程。
 
 use anyhow::{bail, Result};
+use std::path::Path;
 use std::time::Duration;
 
 use super::status::{now_secs, publish, read_status};
@@ -94,10 +95,7 @@ fn watch_session(last_capture: &mut Option<u64>) -> Result<()> {
             std::ptr::null(),
         );
         if hwnd.is_null() {
-            bail!(
-                "无法创建剪贴板监听窗口（Win32 错误 {}）",
-                GetLastError()
-            );
+            bail!("无法创建剪贴板监听窗口（Win32 错误 {}）", GetLastError());
         }
         (hwnd, hinstance)
     };
@@ -182,8 +180,8 @@ fn is_pure_url(text: &str) -> bool {
         .any(|prefix| lower.starts_with(prefix) && lower.len() > prefix.len() + 2)
 }
 
-fn record_capture(captured: Captured, max_items: usize) -> Result<bool> {
-    match store::add_capture(captured, max_items)? {
+fn record_capture(captured: Captured, root: &Path, max_items: usize) -> Result<bool> {
+    match store::add_capture_at(root, captured, max_items)? {
         AddOutcome::Added(entry) => {
             crate::debug_log!(
                 "clipboard-history: 已记录 id={} kind={:?} size={}",
@@ -215,7 +213,11 @@ fn capture_once() -> Result<bool> {
             let png = encode_png(&img)?;
             if png.len() as u64 <= MAX_ITEM_BYTES {
                 let captured = Captured::image_png(png, img.width(), img.height());
-                return record_capture(captured, config.clipboard_max_items);
+                return record_capture(
+                    captured,
+                    &config.clipboard_history_dir,
+                    config.clipboard_max_items,
+                );
             }
             crate::debug_log!(
                 "clipboard-history: 图片 {} 超过单条上限，尝试只记录纯链接",
@@ -223,7 +225,11 @@ fn capture_once() -> Result<bool> {
             );
             if let Ok(text) = crate::clipboard::get_text() {
                 if is_pure_url(&text) {
-                    return record_capture(Captured::text(&text), config.clipboard_max_items);
+                    return record_capture(
+                        Captured::text(&text),
+                        &config.clipboard_history_dir,
+                        config.clipboard_max_items,
+                    );
                 }
             }
             return Ok(false);
@@ -245,5 +251,9 @@ fn capture_once() -> Result<bool> {
     if text.is_empty() {
         return Ok(false);
     }
-    record_capture(Captured::text(&text), config.clipboard_max_items)
+    record_capture(
+        Captured::text(&text),
+        &config.clipboard_history_dir,
+        config.clipboard_max_items,
+    )
 }

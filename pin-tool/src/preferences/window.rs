@@ -109,6 +109,7 @@ fn graphical_session_available(
 enum OpenTarget {
     QuickSaveDir,
     HistoryDir,
+    ClipboardHistoryDir,
     ConfigFile,
     ConfigDir,
 }
@@ -418,10 +419,11 @@ impl PreferencesApp {
         let raw = match target {
             OpenTarget::QuickSaveDir => self.draft.values.quick_save_dir.clone(),
             OpenTarget::HistoryDir => self.draft.values.history_dir.clone(),
+            OpenTarget::ClipboardHistoryDir => self.draft.values.clipboard_history_dir.clone(),
             OpenTarget::ConfigFile | OpenTarget::ConfigDir => String::new(),
         };
         let result = match target {
-            OpenTarget::QuickSaveDir | OpenTarget::HistoryDir => {
+            OpenTarget::QuickSaveDir | OpenTarget::HistoryDir | OpenTarget::ClipboardHistoryDir => {
                 // 与保存使用同一套 `~` 展开/绝对路径规则，避免“界面里能打开、保存却报错”。
                 match normalize_dir(&raw, dirs::home_dir().as_deref()) {
                     Ok(path) => open_path::open_path(&path),
@@ -796,6 +798,24 @@ impl PreferencesApp {
             "关闭后停止记录新内容，已有历史保留；守护进程运行时监听系统剪贴板变化（Linux X11/XWayland / Windows）。",
         );
         ui.add_space(4.0);
+        let mut open_dir = false;
+        form_row(ui, "历史目录", |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.draft.values.clipboard_history_dir)
+                    .desired_width(FIELD_WIDE),
+            );
+            open_dir = ui.button("打开目录").clicked();
+        });
+        if open_dir {
+            self.open_target(OpenTarget::ClipboardHistoryDir);
+        }
+        show_field_errors(ui, errors, Field::ClipboardHistoryDir);
+        self.show_open_error(ui, OpenTarget::ClipboardHistoryDir);
+        form_hint(
+            ui,
+            "支持绝对路径与 ~，保存时自动创建。默认：Linux ~/.local/share/pin-tool/clipboard-history，Windows %LOCALAPPDATA%\\pin-tool\\clipboard-history。更换目录只影响之后的读写，不会迁移或删除旧目录里的历史；清空只作用于已保存的当前目录。",
+        );
+        ui.add_space(6.0);
         form_row(ui, "最大条数", |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.draft.values.clipboard_max_items)
@@ -815,16 +835,10 @@ impl PreferencesApp {
                 match &self.clipboard_capture_status {
                     Some(status) if status.error.is_some() => {
                         let color = ui.visuals().error_fg_color;
-                        ui.colored_label(
-                            color,
-                            status.error.as_deref().unwrap_or("监听不可用"),
-                        );
+                        ui.colored_label(color, status.error.as_deref().unwrap_or("监听不可用"));
                     }
                     Some(status) if status.state == "watching" => {
-                        let last = status
-                            .last_capture
-                            .map(|_| "；已有捕获记录")
-                            .unwrap_or("");
+                        let last = status.last_capture.map(|_| "；已有捕获记录").unwrap_or("");
                         ui.colored_label(
                             egui::Color32::from_rgb(0, 140, 0),
                             format!("后台监听中{last}"),
@@ -1126,21 +1140,24 @@ impl PreferencesApp {
 
     fn show_modals(&mut self, ctx: &egui::Context) {
         if self.clear_clipboard_confirm {
-            let response = egui::Modal::new(egui::Id::new("clear-clipboard-history")).show(ctx, |ui| {
-                ui.heading("清空剪贴板历史？");
-                ui.label(format!(
-                    "将删除全部 {} 条记录及保存的内容文件，且无法恢复。",
-                    self.clipboard_count
-                ));
-                ui.add_space(8.0);
-                let mut clear = false;
-                let mut cancel = false;
-                ui.horizontal(|ui| {
-                    clear = ui.button("清空").clicked();
-                    cancel = ui.button("取消").clicked();
+            let response =
+                egui::Modal::new(egui::Id::new("clear-clipboard-history")).show(ctx, |ui| {
+                    ui.heading("清空剪贴板历史？");
+                    ui.label(format!(
+                        "将删除全部 {} 条记录及保存的内容文件，且无法恢复。",
+                        self.clipboard_count
+                    ));
+                    let root = crate::config::clipboard_history_dir();
+                    ui.label(format!("目录：{}", root.display()));
+                    ui.add_space(8.0);
+                    let mut clear = false;
+                    let mut cancel = false;
+                    ui.horizontal(|ui| {
+                        clear = ui.button("清空").clicked();
+                        cancel = ui.button("取消").clicked();
+                    });
+                    (clear, cancel)
                 });
-                (clear, cancel)
-            });
             let (clear, cancel) = response.inner;
             if clear {
                 self.clear_clipboard_confirm = false;

@@ -166,7 +166,11 @@ pub fn save_preferences(
         .repair_stale()
         .map_err(|err| format!("无法修复已存在的自启条目：{err:#}"))?;
 
-    for dir in [&config.quick_save_dir, &config.history_dir] {
+    for dir in [
+        &config.quick_save_dir,
+        &config.history_dir,
+        &config.clipboard_history_dir,
+    ] {
         std::fs::create_dir_all(dir)
             .map_err(|err| format!("无法创建目录 {}：{err}", dir.display()))?;
     }
@@ -378,6 +382,7 @@ mod tests {
     }
 
     fn custom_config(quick_save_dir: PathBuf, history_dir: PathBuf) -> Config {
+        let clipboard_history_dir = quick_save_dir.with_file_name("clipboard-history");
         Config {
             default_output: "quick-save".into(),
             quick_save_dir,
@@ -392,6 +397,7 @@ mod tests {
             clipboard_hotkey: "Ctrl+Alt+V".into(),
             clipboard_history_enabled: false,
             clipboard_max_items: 123,
+            clipboard_history_dir,
             quick_save_path_hotkey: "Ctrl+Alt+B".into(),
             hotkey_backend: "gnome-custom".into(),
             ocr_api_key: "test-key.1234".into(),
@@ -846,6 +852,10 @@ mod tests {
         assert_eq!(disk.default_output, "pin");
         assert!(shots.exists(), "保存前必须创建 Quick Save 目录");
         assert!(history.exists(), "保存前必须创建历史目录");
+        assert!(
+            saved.clipboard_history_dir.exists(),
+            "保存前必须创建剪贴板历史目录"
+        );
         assert_eq!(env.autostart.app_id_status(), EntryStatus::Current);
         assert_eq!(
             env.autostart.status(),
@@ -931,6 +941,30 @@ mod tests {
 
         assert!(err.contains("无法创建目录"), "{err}");
         assert_eq!(env.load().config.pin_backend, "x11", "配置保持原值");
+    }
+
+    #[test]
+    fn clipboard_history_dir_failure_keeps_config_untouched() {
+        let env = TestEnv::new();
+        let (shots, history) = env.dirs();
+        let blocker = env.home.join("clipboard-blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let mut base = custom_config(shots, history);
+        base.clipboard_history_dir = blocker.join("cache");
+        env.write_config(&base);
+        let draft = env.draft_for(&base);
+
+        let err = save_preferences(&draft, &env.autostart, false, &env.config_path, |_| {
+            panic!("剪贴板历史目录创建失败时不能写配置")
+        })
+        .expect_err("剪贴板历史目录写不进去时必须中止保存");
+
+        assert!(err.contains("无法创建目录"), "{err}");
+        assert!(err.contains("clipboard-blocker"), "{err}");
+        assert_eq!(
+            env.load().config.clipboard_history_dir,
+            base.clipboard_history_dir
+        );
     }
 
     #[test]

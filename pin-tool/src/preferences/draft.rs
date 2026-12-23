@@ -114,6 +114,7 @@ pub enum Field {
     PasteHotkey,
     ClipboardHotkey,
     ClipboardMaxItems,
+    ClipboardHistoryDir,
     QuickSavePathHotkey,
     HotkeyBackend,
     OcrBaseUrl,
@@ -196,6 +197,7 @@ pub struct Values {
     pub clipboard_hotkey: String,
     pub clipboard_history_enabled: bool,
     pub clipboard_max_items: String,
+    pub clipboard_history_dir: String,
     /// 截图界面内「快速保存并复制路径」快捷键（不是全局热键）。
     pub quick_save_path_hotkey: String,
     pub hotkey_backend: String,
@@ -237,6 +239,7 @@ impl Values {
             clipboard_hotkey: config.clipboard_hotkey.clone(),
             clipboard_history_enabled: config.clipboard_history_enabled,
             clipboard_max_items: config.clipboard_max_items.to_string(),
+            clipboard_history_dir: path_text(&config.clipboard_history_dir),
             quick_save_path_hotkey: config.quick_save_path_hotkey.clone(),
             hotkey_backend: config.hotkey_backend.clone(),
             ocr_api_key: config.ocr_api_key.clone(),
@@ -303,6 +306,7 @@ impl Draft {
             clipboard_hotkey: resolved.clipboard_hotkey.format(),
             clipboard_history_enabled: resolved.clipboard_history_enabled,
             clipboard_max_items: resolved.clipboard_max_items,
+            clipboard_history_dir: resolved.clipboard_history_dir,
             quick_save_path_hotkey: resolved.quick_save_path_hotkey.format(),
             hotkey_backend: resolved.hotkey_backend.config_value().to_string(),
             // 粘贴时常带入尾随空白/换行，直接落盘会让 Authorization 头失效。
@@ -386,7 +390,10 @@ impl Draft {
         for (field, raw) in [
             (Field::SnipHotkey, self.values.snip_hotkey.as_str()),
             (Field::PasteHotkey, self.values.paste_hotkey.as_str()),
-            (Field::ClipboardHotkey, self.values.clipboard_hotkey.as_str()),
+            (
+                Field::ClipboardHotkey,
+                self.values.clipboard_hotkey.as_str(),
+            ),
         ] {
             let Ok(hotkey) = Hotkey::parse(raw) else {
                 continue;
@@ -475,8 +482,11 @@ impl Draft {
             self.hotkey_field(Field::SnipHotkey, &self.values.snip_hotkey, &mut errors);
         let mut paste_hotkey =
             self.hotkey_field(Field::PasteHotkey, &self.values.paste_hotkey, &mut errors);
-        let mut clipboard_hotkey =
-            self.hotkey_field(Field::ClipboardHotkey, &self.values.clipboard_hotkey, &mut errors);
+        let mut clipboard_hotkey = self.hotkey_field(
+            Field::ClipboardHotkey,
+            &self.values.clipboard_hotkey,
+            &mut errors,
+        );
         let mut quick_save_path_hotkey = self.hotkey_field(
             Field::QuickSavePathHotkey,
             &self.values.quick_save_path_hotkey,
@@ -484,6 +494,11 @@ impl Draft {
         );
         let clipboard_history_enabled = self.values.clipboard_history_enabled;
         let clipboard_max_items = self.clipboard_max_items_field(&mut errors);
+        let clipboard_history_dir = self.dir_field(
+            Field::ClipboardHistoryDir,
+            &self.values.clipboard_history_dir,
+            &mut errors,
+        );
 
         // 三个全局动作不能共用同一个组合键：错误必须同时落在相关字段上。
         let global_specs = [
@@ -536,10 +551,8 @@ impl Draft {
                                 "快速保存并复制路径不能与{label}全局热键使用同一个组合键（{}）",
                                 local.format()
                             );
-                            errors.push(FieldError::new(
-                                Field::QuickSavePathHotkey,
-                                message.clone(),
-                            ));
+                            errors
+                                .push(FieldError::new(Field::QuickSavePathHotkey, message.clone()));
                             errors.push(FieldError::new(field, message));
                             quick_save_path_hotkey = None;
                             break;
@@ -564,6 +577,7 @@ impl Draft {
             Some(paste_hotkey),
             Some(clipboard_hotkey),
             Some(clipboard_max_items),
+            Some(clipboard_history_dir),
             Some(quick_save_path_hotkey),
             Some(hotkey_backend),
             Some(ocr_base_url),
@@ -578,6 +592,7 @@ impl Draft {
             paste_hotkey,
             clipboard_hotkey,
             clipboard_max_items,
+            clipboard_history_dir,
             quick_save_path_hotkey,
             hotkey_backend,
             ocr_base_url,
@@ -598,6 +613,7 @@ impl Draft {
             clipboard_hotkey,
             clipboard_history_enabled,
             clipboard_max_items,
+            clipboard_history_dir,
             quick_save_path_hotkey,
             hotkey_backend,
             ocr_base_url,
@@ -780,6 +796,7 @@ struct Resolved {
     clipboard_hotkey: Hotkey,
     clipboard_history_enabled: bool,
     clipboard_max_items: usize,
+    clipboard_history_dir: PathBuf,
     quick_save_path_hotkey: Hotkey,
     hotkey_backend: HotkeyBackend,
     ocr_base_url: String,
@@ -862,6 +879,7 @@ mod tests {
                         clipboard_hotkey: "Ctrl+Alt+V".into(),
                         clipboard_history_enabled: false,
                         clipboard_max_items: 123,
+                        clipboard_history_dir: test_dir("/data/历史/剪贴板"),
                         quick_save_path_hotkey: "Ctrl+Shift+B".into(),
                         hotkey_backend: "gnome-custom".into(),
                         ocr_api_key: "test-key.1234".into(),
@@ -898,11 +916,13 @@ mod tests {
         let mut draft = draft_from(&Config::default(), &EntryStatus::Missing);
         draft.values.quick_save_dir = "  ~/图片/PinTool  ".into();
         draft.values.history_dir = "~".into();
+        draft.values.clipboard_history_dir = "~/剪贴板缓存".into();
 
         let config = draft.to_config().expect("~ 形式应当被接受");
 
         assert_eq!(config.quick_save_dir, test_home().join("图片/PinTool"));
         assert_eq!(config.history_dir, test_home());
+        assert_eq!(config.clipboard_history_dir, test_home().join("剪贴板缓存"));
     }
 
     #[test]
@@ -921,13 +941,17 @@ mod tests {
         let mut draft = draft_from(&Config::default(), &EntryStatus::Missing);
         draft.values.quick_save_dir = "   ".into();
         draft.values.history_dir = String::new();
+        draft.values.clipboard_history_dir = "\t".into();
 
         let errors = draft.to_config().expect_err("空目录必须被拒绝");
 
         let quick = message_for(&errors, Field::QuickSaveDir).expect("错误要落在 Quick Save 目录");
         let history = message_for(&errors, Field::HistoryDir).expect("错误要落在历史目录");
+        let clipboard =
+            message_for(&errors, Field::ClipboardHistoryDir).expect("错误要落在剪贴板历史目录");
         assert!(quick.contains("不能为空"), "{quick}");
         assert!(history.contains("不能为空"), "{history}");
+        assert!(clipboard.contains("不能为空"), "{clipboard}");
     }
 
     #[test]
@@ -936,10 +960,15 @@ mod tests {
         draft.values.quick_save_dir = "图片/PinTool".into();
         // `~user` 不是支持的写法：不展开，按相对路径拒绝，而不是猜一个目录。
         draft.values.history_dir = "~other/历史".into();
+        draft.values.clipboard_history_dir = "cache/clipboard".into();
 
         let errors = draft.to_config().expect_err("相对路径必须被拒绝");
 
-        for field in [Field::QuickSaveDir, Field::HistoryDir] {
+        for field in [
+            Field::QuickSaveDir,
+            Field::HistoryDir,
+            Field::ClipboardHistoryDir,
+        ] {
             let message = message_for(&errors, field).expect("两个目录都要有各自的错误");
             assert!(message.contains("绝对路径"), "{field:?}: {message}");
         }
@@ -1303,6 +1332,7 @@ mod tests {
             clipboard_hotkey: "Ctrl+Alt+V".into(),
             clipboard_history_enabled: false,
             clipboard_max_items: 123,
+            clipboard_history_dir: test_dir("/data/自定义/剪贴板历史"),
             quick_save_path_hotkey: "Ctrl+Alt+B".into(),
             hotkey_backend: "gnome-custom".into(),
             ocr_api_key: "abcd1234.efgh5678".into(),
@@ -1331,6 +1361,13 @@ mod tests {
                 "history_dir",
                 Box::new(|draft| draft.values.history_dir = test_dir_str("/data/新历史")),
                 Box::new(|config| config.history_dir = test_dir("/data/新历史")),
+            ),
+            (
+                "clipboard_history_dir",
+                Box::new(|draft| {
+                    draft.values.clipboard_history_dir = test_dir_str("/data/新剪贴板缓存")
+                }),
+                Box::new(|config| config.clipboard_history_dir = test_dir("/data/新剪贴板缓存")),
             ),
             (
                 "history_loop_areas",
@@ -1588,6 +1625,10 @@ mod tests {
         assert_eq!(restored.default_output, defaults.default_output);
         assert_eq!(restored.quick_save_dir, defaults.quick_save_dir);
         assert_eq!(restored.history_dir, defaults.history_dir);
+        assert_eq!(
+            restored.clipboard_history_dir,
+            defaults.clipboard_history_dir
+        );
         assert_eq!(restored.history_loop_areas, defaults.history_loop_areas);
         assert_eq!(restored.pin_backend, defaults.pin_backend);
         assert_eq!(restored.max_closed_images, defaults.max_closed_images);
@@ -1618,6 +1659,10 @@ mod tests {
         draft.values.clipboard_max_items = "5001".into();
         assert!(message_for(&draft.errors(), Field::ClipboardMaxItems).is_some());
         draft.values.clipboard_max_items = "5000".into();
+        assert!(draft.errors().is_empty());
+        draft.values.clipboard_history_dir = "relative/cache".into();
+        assert!(message_for(&draft.errors(), Field::ClipboardHistoryDir).is_some());
+        draft.values.clipboard_history_dir = test_dir_str("/data/clipboard-cache");
         assert!(draft.errors().is_empty());
 
         draft.values.clipboard_hotkey = "F1".into();

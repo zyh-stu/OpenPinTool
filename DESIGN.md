@@ -182,11 +182,12 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 
 | 路径 | 内容 |
 | --- | --- |
-| `~/.config/pin-tool/config.json` | Quick Save/历史目录、历史回放是否循环、默认输出、`pin_backend`、关闭恢复上限、`autostart`、截图/贴图全局热键、截图界面内「快速保存并复制路径」快捷键 `quick_save_path_hotkey`、热键后端、抓屏恢复令牌、OCR 地址/模型/Key/自动复制；Unix 原子替换后权限为 `0600` |
+| `~/.config/pin-tool/config.json` | Quick Save/历史/剪贴板历史目录（`clipboard_history_dir`）、历史回放是否循环、默认输出、`pin_backend`、关闭恢复上限、`autostart`、截图/贴图/剪贴板历史全局热键、剪贴板历史开关与最大条数、截图界面内「快速保存并复制路径」快捷键 `quick_save_path_hotkey`、热键后端、抓屏恢复令牌、OCR 地址/模型/Key/自动复制；Unix 原子替换后权限为 `0600` |
 | `~/.config/autostart/pin-tool-autostart.desktop` | 登录自启条目；首选项点击即时写入/删除，`Exec` 为当前 exe 绝对路径 |
 | `~/.local/share/applications/pin.tool.PinTool.desktop` | GlobalShortcuts 所需 app id 条目；保存或点击自启时确保，关闭自启不删除 |
 | `$XDG_RUNTIME_DIR/pin-tool/hotkeys.json` | 热键 `configured` / `actual` / `error` / `updated`；启动/重绑时写，干净退出删除 |
 | `$XDG_DATA_HOME/pin-tool/history/` | 历史索引与可回放底图（原子写；底图用 Fast PNG，编码快但体积约大 2–3 倍；永久保留，超过 200MB 提示）；滚动长图同样保存底图供回放，体积计入同一预算 |
+| `$XDG_DATA_HOME/pin-tool/clipboard-history/`（默认） | 剪贴板历史 `index.json` + `blobs/`；实际目录取 `clipboard_history_dir`（Windows 默认 `%LOCALAPPDATA%\pin-tool\clipboard-history\`），首选项可改为任意绝对路径，换目录不迁移/删除旧目录 |
 | `~/.cache/pin-tool/pin-*.pinraw` | 贴图窗口的临时原图（`PINTRAW1` 头 + RGBA，免 PNG 编解码） |
 | `$XDG_RUNTIME_DIR/pin-tool.lock` | 守护进程单实例锁 |
 | `$XDG_RUNTIME_DIR/pin-tool/snip-active` | 截图进行中标记（含 PID） |
@@ -726,9 +727,10 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   `snip/`、`pin/`、`capture/` 主链路；daemon 启动时在热键控制器之后单独 spawn 监听线程，崩溃/失败
   只写状态文件，不影响托盘、截图与贴图。
 - **配置**：`clipboard_hotkey`（默认 `Alt+V`）、`clipboard_history_enabled`（默认 `true`）、
-  `clipboard_max_items`（默认 500，校验范围 1–5000）。首选项「剪贴板历史」区提供启用开关、
-  最大条数、监听状态/错误与清空确认；首选项「快捷键」新增第三行并显示 `hotkeys.json` 的
-  `clipboard.configured/actual/error`。
+  `clipboard_max_items`（默认 500，校验范围 1–5000）、`clipboard_history_dir`（默认按平台取
+  `Dirs::clipboard_history_dir()`；加载时展开 `~`）。首选项「剪贴板历史」区提供启用开关、
+  历史目录（绝对路径校验、保存时创建目录）、最大条数、监听状态/错误与清空确认；首选项
+  「快捷键」新增第三行并显示 `hotkeys.json` 的 `clipboard.configured/actual/error`。
 - **事件捕获（Linux）**：`clipboard_history::capture` 连接 X11，要求 XFixes 扩展，对 root 的 `CLIPBOARD`
   做 `select_selection_input`（`SET_SELECTION_OWNER | SELECTION_WINDOW_DESTROY |
   SELECTION_CLIENT_CLOSE`），等待 `XfixesSelectionNotify`（`owner != NONE`）后固定
@@ -743,8 +745,11 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 - **内容与格式**：只保存 UTF-8 纯文本与静态位图 PNG（`image` 0.25 编码 RGBA）。位图优先于
   文本；空内容跳过；只有空白的文本照常记录。Linux 读取前检查 XFixes `TARGETS` 是否含
   `x-kde-passwordManagerHint`，Windows 检查 `ExcludeClipboardContentFromMonitorProcessing`，命中则跳过整条；未标记应用不保证。
-- **容量与去重**：`clipboard_history/store` 存于 Linux `$XDG_DATA_HOME/pin-tool/clipboard-history/`、
-  Windows `%LOCALAPPDATA%\pin-tool\clipboard-history\`（`index.json` + `blobs/<sha256>.<ext>`，原子写 0600）。SHA-256 全局去重：重复内容删除旧元数据
+- **容量与去重**：`clipboard_history/store` 默认存于 Linux `$XDG_DATA_HOME/pin-tool/clipboard-history/`、
+  Windows `%LOCALAPPDATA%\pin-tool\clipboard-history\`，也可由 `clipboard_history_dir` 指定任意绝对路径
+  （`index.json` + `blobs/<sha256>.<ext>`，原子写 0600）。捕获每次读取最新配置并直接把该路径传给
+  `add_capture_at`；面板每次显示/重载记录当时目录，读写删除都作用在同一目录；CLI 每次按配置目录打开。
+  更换目录只影响之后的读写，不迁移或删除旧目录内容。SHA-256 全局去重：重复内容删除旧元数据
   后插到最新；默认最多 500 条、总容量固定 200MB，超限淘汰最旧并回收未引用内容文件。
   单条上限 50MB：图片超限时若剪贴板同时提供纯链接文本（去空白后单行、≤8KB、`http/https/ftp://`
   开头且无空白）则只记录该链接，否则跳过且不改已有历史。OpenPinTool 自己的复制（截图、OCR、

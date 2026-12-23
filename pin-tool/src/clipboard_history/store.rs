@@ -1,7 +1,8 @@
 //! 剪贴板历史的持久化：索引、内容文件、全局去重与容量淘汰。
 //!
 //! 设计约束：
-//! - 独立目录 `$XDG_DATA_HOME/pin-tool/clipboard-history/`，不碰截图历史；
+//! - 独立目录（默认 Linux `$XDG_DATA_HOME/pin-tool/clipboard-history/`、Windows
+//!   `%LOCALAPPDATA%\\pin-tool\\clipboard-history\\`，可在首选项修改），不碰截图历史；
 //! - 索引 `index.json` + 内容目录 `blobs/`，全部原子写、0600 权限；
 //! - 按内容 SHA-256 全局去重，重复内容提前到最新；
 //! - 单条上限 50MB、总容量 200MB、默认 500 条，超限淘汰最旧；
@@ -168,7 +169,8 @@ pub enum AddOutcome {
     Skipped(String),
 }
 
-/// 默认数据目录。
+/// 当前配置生效的数据目录（读取 `clipboard_history_dir`，每次调用取最新配置，
+/// 首选项保存新路径后守护进程/面板/CLI 无需重启即可切换）。
 pub fn default_root() -> PathBuf {
     crate::config::clipboard_history_dir()
 }
@@ -295,11 +297,6 @@ pub fn load_entries() -> Result<Vec<Entry>> {
 
 pub fn load_entries_at(root: &Path) -> Result<Vec<Entry>> {
     Ok(load_index(root)?.entries)
-}
-
-/// 写入一次捕获：去重提前、按条数与总容量淘汰最旧。
-pub fn add_capture(captured: Captured, max_items: usize) -> Result<AddOutcome> {
-    add_capture_at(&default_root(), captured, max_items)
 }
 
 pub fn add_capture_at(root: &Path, captured: Captured, max_items: usize) -> Result<AddOutcome> {

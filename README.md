@@ -29,8 +29,8 @@
 | 贴图窗口 | 无边框、不占 Dock、始终置顶（Wayland 会话默认走 XWayland；无 XWayland 时回退原生 Wayland，失去置顶）；按图片原始像素 1:1 显示；**滚轮缩放 10%–800%**；四周为向外扩散的柔和阴影 + 很淡的白色高光；拖拽移动（关闭后按拖动位置恢复）、`Ctrl+C` 复制、`Ctrl+S` 保存、`Esc`/双击关闭（可恢复）、`Shift+Esc` 销毁 |
 | 剪贴板贴图 | 剪贴板是图片则直接贴图；是文字则渲染成图片再贴（`paste --plain "文本"` 可显式指定）；没有显式内容时先恢复关闭的贴图；Linux 同时支持 X11 与 Wayland data-control，复制后由后台进程持有直到被新内容覆盖 |
 | 剪贴板历史（扩展，Linux + Windows） | 守护进程记录 UTF-8 纯文本与位图图片（图片优先、SHA-256 全局去重并提前到最新；默认 500 条 / 200MB / 单条 50MB，超限图片若同时有纯链接文本则只记链接）。Linux 用 XFixes 监听 X11/XWayland `CLIPBOARD`（UOS 20 原生、Ubuntu Wayland 经 XWayland）；Windows 10/11 用 `AddClipboardFormatListener` 监听系统剪贴板。`Alt+V`、托盘「剪贴板历史」或 `pin-tool clipboard` 打开内置面板：搜索、预览、Enter 回写剪贴板、删除 |
-| 配置 | `~/.config/pin-tool/config.json`（默认输出、Quick Save/历史目录、历史回放是否循环、贴图后端、关闭恢复上限、开机自启、截图/贴图/剪贴板历史全局热键、剪贴板历史开关与最大条数、截图界面「快速保存并复制路径」快捷键 `quick_save_path_hotkey`、热键后端、OCR 接口/Key/模型与自动复制） |
-| 首选项 | 托盘「首选项…」或 `pin-tool preferences` 打开中文 GUI：字段就地校验、`~` 展开、保存前确认；开机自启点击即时生效；截图/贴图/剪贴板历史热键及截图界面「快速保存并复制路径」快捷键可录制/改绑并显示实际生效值；可选择全局热键后端；OCR 分组配置智谱 API Key；剪贴板历史分组含启用开关、最大条数、监听状态与清空 |
+| 配置 | `~/.config/pin-tool/config.json`（默认输出、Quick Save/历史目录、历史回放是否循环、贴图后端、关闭恢复上限、开机自启、截图/贴图/剪贴板历史全局热键、剪贴板历史开关、最大条数与数据目录 `clipboard_history_dir`、截图界面「快速保存并复制路径」快捷键 `quick_save_path_hotkey`、热键后端、OCR 接口/Key/模型与自动复制） |
+| 首选项 | 托盘「首选项…」或 `pin-tool preferences` 打开中文 GUI：字段就地校验、`~` 展开、保存前确认；开机自启点击即时生效；截图/贴图/剪贴板历史热键及截图界面「快速保存并复制路径」快捷键可录制/改绑并显示实际生效值；可选择全局热键后端；OCR 分组配置智谱 API Key；剪贴板历史分组含启用开关、历史目录、最大条数、监听状态与清空 |
 | 命令行 | `snip` / `paste` / `pin` / `capture` / `monitors` / `config` / `preferences` / `ocr` / `history` / `clipboard` / `show-images` / `hide-images` / `toggle-images` / `trigger` / `daemon`（无子命令时默认 daemon），参数见各子命令 `--help`（`ocr`、`clipboard` 为扩展） |
 | OCR（扩展） | 截图工具栏「OCR」或贴图右键「OCR 识别文字」→ 独立结果窗（可编辑/复制/另存/重新识别）。默认调用智谱 `glm-4.6v-flash`，接口地址/模型/Key 可在首选项里改成任何 OpenAI 兼容服务；忙时自动排队 + 8 次退避重试 |
 
@@ -330,7 +330,7 @@ PID、线程名的详细日志追加到 `~/.cache/pin-tool/debug.log`
 - **隐私**：Linux 检测到 `x-kde-passwordManagerHint`、Windows 检测到 `ExcludeClipboardContentFromMonitorProcessing` 等标准敏感标记时跳过该条；未标记的应用无法可靠识别，可在首选项关闭记录或使用「清空剪贴板历史…」。
 - **面板**：左侧列表（最新在前）+ 右侧预览（文本可选中，图片等比缩放），顶部搜索框执行大小写不敏感子串匹配（不是 fzf 子序列匹配）；`↑/↓` 或 `Ctrl+P/N` 选择，`Enter`/双击写回剪贴板并关闭，`Esc` 关闭；搜索框为空时 `Delete` 删除选中项，`Ctrl+Delete` 始终可删。写回只改剪贴板，不自动注入 `Ctrl+V`，也不直接贴图/OCR。
 - **窗口**：UOS/X11 普通无边框 X11 窗口，在鼠标所在显示器工作区居中并请求跳过任务栏；Ubuntu Wayland 下优先以 XWayland 启动（关闭时尽量恢复 GNOME 输入源），无 XWayland 时由合成器摆放原生窗口；Windows 为无边框工具窗口、不进任务栏，在鼠标所在显示器居中。
-- **数据位置**：Linux `~/.local/share/pin-tool/clipboard-history/`；Windows `%LOCALAPPDATA%\pin-tool\clipboard-history\`（`index.json` + `blobs/`，与截图历史分离，文件权限 0600）。
+- **数据位置**：默认 Linux `~/.local/share/pin-tool/clipboard-history/`、Windows `%LOCALAPPDATA%\pin-tool\clipboard-history\`（`index.json` + `blobs/`，与截图历史分离，文件权限 0600）；可在首选项 → 剪贴板历史「历史目录」改为任意绝对路径（支持 `~`），保存时自动创建目录。更换目录只影响之后的读写，不会迁移或删除旧目录里的历史，CLI/面板/捕获立即按新目录生效。
 - **命令行**（调试/脚本，不依赖外部选择器）：
 
   ```bash
@@ -472,12 +472,13 @@ cp pin-tool/packaging/pin.tool.PinTool.desktop ~/.local/share/applications/
 `pin-tool config` 只打印配置路径与 JSON（`ocr_api_key` 等凭据打码）。首选项是普通窗口，
 不阻塞截图/贴图；不做单实例，多个窗口保存按“后写覆盖先写”。没有图形环境时返回可读错误并非零退出。
 
-窗口按 **常规 / 截图历史 / 贴图 / OCR / 快捷键 / 关于** 分组：
+窗口按 **常规 / 截图历史 / 剪贴板历史 / 贴图 / OCR / 快捷键 / 关于** 分组：
 
 | 分组 | 可改字段 |
 | --- | --- |
 | 常规 | 默认输出（复制到剪贴板 / 快速保存 / 贴到屏幕）、Quick Save 目录、开机时自动启动 |
 | 截图历史 | 历史目录、`,` / `.` 是否在最早/最新历史间循环（换目录不会删除旧历史） |
+| 剪贴板历史 | 启用记录、历史目录（默认按平台放在本地数据目录，换目录不迁移/删除旧历史）、最大条数（1–5000）、监听状态、清空确认 |
 | 贴图 | 贴图后端（自动 / 原生 Wayland / X11）、关闭后仍可恢复的贴图数量（0–50，0 表示不可恢复） |
 | OCR | 接口地址、模型名、API Key（密码框 + 「显示」）、识别成功后自动复制；默认智谱，可改任意 OpenAI 兼容服务 |
 | 快捷键 | 截图热键、贴图热键（默认 `F1` / `F3`）；热键后端（自动 / XDG portal / GNOME 自定义快捷键） |

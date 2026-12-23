@@ -226,7 +226,7 @@ fn capture_once() -> Result<bool> {
             if let Ok(text) = crate::clipboard::get_text() {
                 if is_pure_url(&text) {
                     return record_capture(
-                        Captured::text(&text),
+                        Captured::text_owned(text),
                         &config.clipboard_history_dir,
                         config.clipboard_max_items,
                     );
@@ -252,7 +252,7 @@ fn capture_once() -> Result<bool> {
         return Ok(false);
     }
     record_capture(
-        Captured::text(&text),
+        Captured::text_owned(text),
         &config.clipboard_history_dir,
         config.clipboard_max_items,
     )

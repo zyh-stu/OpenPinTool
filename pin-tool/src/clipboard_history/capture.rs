@@ -244,7 +244,7 @@ fn capture_once() -> anyhow::Result<bool> {
             );
             if let Ok(text) = crate::clipboard::get_text() {
                 if is_pure_url(&text) {
-                    let captured = Captured::text(&text);
+                    let captured = Captured::text_owned(text);
                     return record_capture(
                         captured,
                         &config.clipboard_history_dir,
@@ -276,7 +276,7 @@ fn capture_once() -> anyhow::Result<bool> {
     if text.is_empty() {
         return Ok(false);
     }
-    let captured = Captured::text(&text);
+    let captured = Captured::text_owned(text);
     record_capture(
         captured,
         &config.clipboard_history_dir,

@@ -94,12 +94,27 @@ pub struct Captured {
 }
 
 impl Captured {
+    #[cfg(test)]
     pub fn text(text: &str) -> Self {
         Self {
             kind: ItemKind::Text,
             mime: "text/plain;charset=utf-8".into(),
             bytes: text.as_bytes().to_vec(),
             preview: text_preview(text),
+            width: 0,
+            height: 0,
+        }
+    }
+
+    /// 接管已持有的文本 `String`，避免再复制一份大文本；捕获层从剪贴板读到的
+    /// 已经是 String，可直接移交底层缓冲。
+    pub fn text_owned(text: String) -> Self {
+        let preview = text_preview(&text);
+        Self {
+            kind: ItemKind::Text,
+            mime: "text/plain;charset=utf-8".into(),
+            bytes: text.into_bytes(),
+            preview,
             width: 0,
             height: 0,
         }
@@ -572,5 +587,15 @@ mod tests {
 
         // 真正的非法字节仍按 lossy 处理，不 panic。
         assert!(decode_text_prefix(&[0xff, b'a']).contains('a'));
+    }
+
+    #[test]
+    fn text_owned_moves_buffer_without_copy() {
+        let text = String::from("直接移交的大文本");
+        let ptr = text.as_ptr();
+        let captured = Captured::text_owned(text);
+        assert_eq!(captured.bytes.as_ptr(), ptr);
+        assert_eq!(captured.preview, "直接移交的大文本");
+        assert_eq!(captured.kind, ItemKind::Text);
     }
 }

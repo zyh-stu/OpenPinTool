@@ -1166,3 +1166,18 @@
   的 Wayland data-control 路径。验证文本剪贴板不能只看 `wl-paste` 能读到，还要确认
   `wl-paste --list-types` 含 `text/plain`，并在 Wayland 浏览器网页里实际 `Ctrl+V`。
 
+### 11.61 Windows 上面板 `Visible(false)` 后第二次热键唤不醒
+
+- **现象**（2026-12-23，Win10）：第一次按 `Alt+V` 能打开剪贴板历史面板，之后按同样的
+  热键没有任何反应；守护进程与面板进程都还在，`hotkeys.json` 里 `Alt+V` 注册成功，
+  命名事件也能打开。
+- **根因**：剪贴板面板为了跨平台沿用了 Linux 的 `ViewportCommand::Visible(false)` 隐藏。
+  Linux（X11/XWayland）隐藏后仍可被 egui 上下文的 `request_repaint` 从控制线程唤醒；
+  Windows 的 winit 在窗口隐藏后不再派发重绘，事件循环停在等待系统消息，控制线程的
+  `request_repaint` 不能唤醒 `update()`。表现和 UOS 的「连续按只触发一次 / 第二次焦点没
+  恢复」相似，但根因各不相同（UOS 分别是 X11 热键松开状态和 `viewport.focused` 残留）。
+- **规则**：跨平台面板的显隐方式必须按平台分别验证，不能默认 `Visible(false)` 等价。
+  Windows 隐藏面板用 `OuterPosition(-10000, -10000)` 把已映射窗口移出屏幕，保持可见性
+  与事件循环可被唤醒，并在隐藏时用 `SetForegroundWindow` 归还打开面板前的前台窗口。
+  验证要连续执行至少 4 次显示/隐藏，并确认日志出现成对的 `clipboard-panel: show` /
+  `clipboard-panel: hide`，不能只验证第一次打开或单次进程启动。

@@ -462,6 +462,8 @@ struct PanelApp {
     x11_taskbar_attempts: u8,
     x11_taskbar_next_retry: Instant,
     previous_active: Option<u32>,
+    #[cfg(windows)]
+    previous_hwnd: usize,
     /// 面板显示后窗口尚未拿到键盘焦点时的重试（UOS/DDE 对刚映射窗口的
     /// 首次 Focus 常被忽略，必须重发 EWMH `_NET_ACTIVE_WINDOW` 直到 focused）。
     focus_retries_left: u8,
@@ -498,6 +500,8 @@ impl PanelApp {
             x11_taskbar_attempts: 0,
             x11_taskbar_next_retry: Instant::now(),
             previous_active,
+            #[cfg(windows)]
+            previous_hwnd: 0,
             focus_retries_left: 12,
             focus_next_at: Some(Instant::now() + Duration::from_millis(80)),
             ctx_shared,
@@ -561,6 +565,14 @@ impl PanelApp {
         if let Some(active) = x11_active_window() {
             self.previous_active = Some(active);
         }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+            let foreground = unsafe { GetForegroundWindow() };
+            if !foreground.is_null() {
+                self.previous_hwnd = foreground as usize;
+            }
+        }
         self.reload();
         self.query.clear();
         self.refilter();
@@ -591,16 +603,35 @@ impl PanelApp {
             return;
         }
         crate::debug_log!("clipboard-panel: hide");
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        // 隐藏（unmap）后把焦点还给打开面板前的窗口；即使窗口管理器已自动切换，
-        // 这条 EWMH 请求也只是重复一次相同目标。
-        #[cfg(target_os = "linux")]
-        if let Some(previous) = self.previous_active.take() {
-            x11_activate_window(previous);
-        }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
         {
-            self.previous_active = None;
+            // Windows 上 `Visible(false)` 后 winit 不再派发重绘，命名事件线程的
+            // request_repaint 无法唤醒 update（第二次 Alt+V 没反应）。改为把已映射
+            // 窗口移出屏幕并归还前台窗口，保持重绘与事件循环可被唤醒。
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::Pos2::new(
+                -10000.0, -10000.0,
+            )));
+            if self.previous_hwnd != 0 {
+                use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+                unsafe {
+                    SetForegroundWindow(self.previous_hwnd as _);
+                }
+                self.previous_hwnd = 0;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            // 隐藏（unmap）后把焦点还给打开面板前的窗口；即使窗口管理器已自动切换，
+            // 这条 EWMH 请求也只是重复一次相同目标。
+            #[cfg(target_os = "linux")]
+            if let Some(previous) = self.previous_active.take() {
+                x11_activate_window(previous);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.previous_active = None;
+            }
         }
         self.visible = false;
         if !self.ime_touched {

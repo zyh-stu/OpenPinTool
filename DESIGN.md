@@ -765,6 +765,8 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   `gsettings` 快照恢复 GNOME 输入源（用户在面板内按过 `Ctrl/Super+Space` 则不恢复）；无
   XWayland 时退回原生 Wayland，位置交给合成器。Windows 使用无边框工具窗口并在鼠标所在
   xcap 显示器居中，`with_taskbar(false)` 使其不进任务栏，显示重试 `ViewportCommand::Focus`。
+  Windows 隐藏不移除可见性（`Visible(false)` 后隐藏窗口不再处理重绘，第二次 `Alt+V`
+  无法唤醒 update），改为把已映射窗口移出屏幕并用 `SetForegroundWindow` 归还前台窗口。
   关闭请求拦成隐藏，不退出进程。
 - **CLI**：`pin-tool clipboard list`（`<id>\t<预览>`，图片预览为 `[[ binary data <size> png WxH ]]`）、
   `decode <id>`（stdout 原始字节）、`delete <id...>`、`clear`。隐藏入口 `__clipboard-panel` 由

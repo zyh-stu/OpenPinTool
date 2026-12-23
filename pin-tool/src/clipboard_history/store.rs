@@ -135,24 +135,29 @@ impl Captured {
 /// 把文本压成列表预览：折叠所有空白为单个空格并截断到约 160 字符。
 pub fn text_preview(text: &str) -> String {
     let mut out = String::new();
+    let mut out_chars = 0usize;
     let mut last_space = false;
     for ch in text.chars() {
         let is_space = ch.is_whitespace();
         if is_space {
             if !last_space && !out.is_empty() {
                 out.push(' ');
+                out_chars += 1;
             }
             last_space = true;
         } else {
-            if out.chars().count() >= 160 {
+            if out_chars >= 160 {
                 out.push('…');
                 break;
             }
             out.push(ch);
+            out_chars += 1;
             last_space = false;
         }
     }
-    out.trim_end().to_string()
+    let trimmed_len = out.trim_end().len();
+    out.truncate(trimmed_len);
+    out
 }
 
 #[derive(Serialize, Deserialize)]
@@ -404,14 +409,15 @@ pub fn add_capture_at(root: &Path, captured: Captured, max_items: usize) -> Resu
 
     let max_items = max_items.max(1);
     let mut removed_files: Vec<String> = Vec::new();
+    let mut total: u64 = index.entries.iter().map(|entry| entry.size).sum();
     loop {
-        let total: u64 = index.entries.iter().map(|entry| entry.size).sum();
         if index.entries.len() <= max_items && total <= MAX_TOTAL_BYTES {
             break;
         }
         let Some(oldest) = index.entries.pop() else {
             break;
         };
+        total = total.saturating_sub(oldest.size);
         if oldest.file != file {
             removed_files.push(oldest.file);
         }

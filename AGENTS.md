@@ -87,6 +87,13 @@
 - **非用户要求不主动创建或推送 tag**：只有用户明确要求发布/打 tag 时才执行
   `git tag` / `git push --tags` 或触发对应的发布流程；升版本号、写 CHANGELOG 只是
   代码内的发布准备，不等于可以自动打 tag。
+- **打 tag 前必须校验 GitHub Actions 与 CHANGELOG**：目标提交（对应代码）的
+  GitHub Actions 必须全部成功（至少 `build-ubuntu`、`build-uos20`、`build-windows`，
+  以目标分支/提交的实际运行结果为准），且 `CHANGELOG.md` 已更新并把 `[未发布]`
+  归档为对应版本（`## [x.y.z] - 日期`）且新开空 `[未发布]`，才允许 `git tag`。
+  顺序固定为：推送代码并等待 CI 全绿 → 更新/提交 CHANGELOG 并推送 → 打 tag 并推送。
+  若打 tag 后发现该 tag 的 CI 失败，先修复并把修复推到 `main`，再将 tag 重新指向
+  通过 CI 的提交并重新推送，不能保留指向失败提交的 tag。
 - **修复类改动尽量在独立分支进行**：从最新 `main` 新建 `fix/<主题>` 分支开发，
   修好并验证通过（单测 + 对应平台实机回归）后再合并回 `main` 并推送；不要直接在
   `main` 上改 bug。小范围文档/配置修正可直接在 `main` 提交，同样遵循上面的推送规则。

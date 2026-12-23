@@ -5,6 +5,10 @@
 
 ## [未发布]
 
+### 变更
+
+- **截图 `Ctrl+B` 路径格式**：复制到剪贴板改为 `@` 开头的绝对路径纯文本（如 `@/home/.../xxx.png`、`@C:\...\xxx.png`），避免 opencode 等把裸本地图片路径自动识别成附件；仍先快速保存 PNG，保存失败不改剪贴板。贴图右键「复制图片路径」保持裸绝对路径。
+
 ### 修复
 
 - **Linux 文本剪贴板**：`Ctrl+B` 复制的图片路径等文本在 Ubuntu GNOME Wayland 的网页（Edge 等原生 Wayland 浏览器）中无法 `Ctrl+V`；X11/XWayland 文本拥有者补齐 `text/plain` 等标准 target。

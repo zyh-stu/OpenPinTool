@@ -837,7 +837,7 @@ impl PreferencesApp {
         ui.add_space(10.0);
         form_hint(
             ui,
-            "截图界面内快捷键只在该界面生效，不是全局热键；默认 Ctrl+B 快速保存 PNG 并把绝对路径复制到剪贴板（含滚动长图）。",
+            "截图界面内快捷键只在该界面生效，不是全局热键；默认 Ctrl+B 快速保存 PNG 并把 `@` 开头的绝对路径纯文本复制到剪贴板（含滚动长图）。",
         );
         self.hotkey_row(ui, errors, &warnings, None, ShortcutAction::QuickSavePath);
         ui.add_space(4.0);

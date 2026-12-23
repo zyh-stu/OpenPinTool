@@ -38,7 +38,7 @@ Linux
    Enter                  按「默认输出」完成（初始设置为复制到剪贴板）
    Ctrl+C                 复制选区到剪贴板
    Ctrl+S                 保存为 PNG 到 Quick Save 目录（命令行可用 --save 指定文件）
-   Ctrl+B                 快速保存 PNG，并把该文件的绝对路径复制到剪贴板
+   Ctrl+B                 快速保存 PNG，并把该文件的 @ 开头绝对路径纯文本复制到剪贴板
    F3（默认贴图热键）     复制并贴到屏幕
    Ctrl+Z / Ctrl+Shift+Z  撤销 / 重做
    Esc                    取消本次截图

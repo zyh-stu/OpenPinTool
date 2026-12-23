@@ -457,10 +457,11 @@ fn finish_outcome(
         }
     }
     // `Action::SavePath` 的第二个输出：只有保存成功后才有路径可复制；
-    // 保存失败时这里什么也不做，剪贴板保持原样。
+    // 保存失败时这里什么也不做，剪贴板保持原样。文本是 `@` 开头的绝对路径
+    // 纯文本（避免 opencode 等把裸图片路径自动识别成附件）。
     if outcome.action == Action::SavePath {
         if let Some(path) = &saved_path {
-            match fsutil::absolute_path_text(path)
+            match fsutil::at_path_text(path)
                 .and_then(|text| crate::clipboard::set_text(&text).map(|()| text))
             {
                 Ok(text) => {

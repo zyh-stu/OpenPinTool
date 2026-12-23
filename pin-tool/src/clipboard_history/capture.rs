@@ -309,8 +309,10 @@ fn capture_once() -> anyhow::Result<bool> {
             anyhow::bail!("剪贴板正被其他程序占用");
         }
         Err(crate::clipboard::Error::Other(err)) => {
-            // 读取图片出现平台错误时不再贸然读取文字：那可能把非文本内容当文本记录。
-            anyhow::bail!("读取剪贴板图片失败：{err:#}");
+            // UOS/X11 上部分应用复制文本/富文本时，arboard 读取图片通道可能返回
+            // “incorrect type received from clipboard” 而不是 ContentNotAvailable；
+            // 此时继续尝试纯文本，否则整条复制会被误跳过（历史不增长）。
+            crate::debug_log!("clipboard-history: 图片通道不可用，尝试读取纯文本：{err:#}");
         }
     }
 

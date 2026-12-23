@@ -287,7 +287,7 @@ impl PanelApp {
     ) -> Self {
         let entries = store::load_entries().unwrap_or_default();
         let filtered: Vec<usize> = (0..entries.len()).collect();
-        Self {
+        let app = Self {
             rx,
             entries,
             filtered,
@@ -311,7 +311,9 @@ impl PanelApp {
             focus_retries_left: 12,
             focus_next_at: Some(Instant::now() + Duration::from_millis(80)),
             ctx_shared,
-        }
+        };
+        spawn_x11_focus_retry();
+        app
     }
 
     fn reload(&mut self) {
@@ -387,6 +389,7 @@ impl PanelApp {
         self.focus_search = true;
         self.focus_retries_left = 12;
         self.focus_next_at = Some(Instant::now() + Duration::from_millis(80));
+        spawn_x11_focus_retry();
     }
 
     fn hide_panel(&mut self, ctx: &egui::Context) {
@@ -972,7 +975,38 @@ fn x11_activate_window(window: u32) {
         EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
         event,
     );
+    // GNOME/Mutter 对 XWayland 窗口常忽略 `_NET_ACTIVE_WINDOW` 与 winit 的 Focus
+    // （焦点窃取保护）；直接 XSetInputFocus 才能让键盘真正落到窗口。窗口尚未
+    // 映射时返回 BadMatch，由调用方的短促重试兜住。
+    use x11rb::protocol::xproto::InputFocus;
+    if let Ok(cookie) = conn.set_input_focus(InputFocus::POINTER_ROOT, window, x11rb::CURRENT_TIME)
+    {
+        let _ = cookie.check();
+    }
     let _ = conn.flush();
+}
+
+/// 面板显示/首次创建后在独立线程里短促重试 X11 聚焦，不依赖 egui 重绘定时器
+/// （失焦窗口在 XWayland/DDE 上的 `request_repaint_after` 可能被拖到约 1 秒后才唤醒）。
+fn spawn_x11_focus_retry() {
+    if std::env::var_os("DISPLAY").is_none() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("pin-tool-panel-focus".into())
+        .spawn(|| {
+            for _ in 0..25 {
+                std::thread::sleep(Duration::from_millis(40));
+                let Some(own) = x11_own_window() else {
+                    continue;
+                };
+                x11_activate_window(own);
+                if x11_active_window() == Some(own) {
+                    crate::debug_log!("clipboard-panel: 焦点线程确认活动窗口");
+                    break;
+                }
+            }
+        });
 }
 
 fn gnome_input_source() -> Option<String> {

@@ -26,7 +26,7 @@
 - **Linux 文本剪贴板**：`Ctrl+B` 复制的图片路径等文本在 Ubuntu GNOME Wayland 的网页（Edge 等原生 Wayland 浏览器）中无法 `Ctrl+V`；X11/XWayland 文本拥有者补齐 `text/plain` 等标准 target。
 - **历史底图命名**：并发写入时在底图 ID 中加入进程内序号，避免同一时刻生成相同文件名、导致回放按底图去重后少一条记录（Windows 时钟精度较低时可能触发）。
 
-> 验证范围：`cargo test --locked` 659 passed、`cargo check --all-targets` 与 `--no-default-features` 通过；Debian 10 容器 release 打包（最高 `GLIBC_2.28`、无 libpipewire）并部署 UOS 20：版本 1.1.0、`hotkeys.json` F1/F3/Alt+V `actual == configured` 且 `error=null`、`clipboard-history.json` 为 `watching`，X11 剪贴板测试文本经 CLI 捕获/解码/清空通过，面板控制通道连续显示/隐藏、居中、`_NET_WM_STATE_SKIP_TASKBAR/SKIP_PAGER` 与焦点切换实测通过。Ubuntu 宿主（GNOME Wayland + XWayland）已部署同一版本：`gnome-custom` 三热键 `actual == configured/error=null`、剪贴板捕获/解码/清空、面板经 XWayland 居中、skip-taskbar 与连续显示/隐藏焦点切换（XSetInputFocus）实测通过。真实 Alt+V 按键连按、托盘入口、搜索输入法、预览/删除/复制回写、跨重启持久化及 Windows 未实机验证，待按 `docs/linux-verification.md` 手动回归。
+> 验证范围：`cargo test --locked` 660 passed、`cargo check --all-targets` 与 `--no-default-features` 通过；Debian 10 容器 release 打包（最高 `GLIBC_2.28`、无 libpipewire）并部署 UOS 20：版本 1.1.0、`hotkeys.json` F1/F3/Alt+V `actual == configured` 且 `error=null`、`clipboard-history.json` 为 `watching`，X11 剪贴板测试文本经 CLI 捕获/解码/清空通过，面板控制通道连续显示/隐藏、居中、`_NET_WM_STATE_SKIP_TASKBAR/SKIP_PAGER` 与焦点切换实测通过。Ubuntu 宿主（GNOME Wayland + XWayland）已部署同一版本：`gnome-custom` 三热键 `actual == configured/error=null`、剪贴板捕获/解码/清空、面板经 XWayland 居中、skip-taskbar 与连续显示/隐藏焦点切换（XSetInputFocus）实测通过。真实 Alt+V 按键连按、托盘入口、搜索输入法、预览/删除/复制回写、跨重启持久化及 Windows 未实机验证，待按 `docs/linux-verification.md` 手动回归。
 
 > 验证范围：Ubuntu 自动检查 648 passed（clippy 2 条历史警告）并部署 1.0.4，用户实机确认 Edge 网页 `Ctrl+V` 已恢复；UOS 20、Windows 10/11 已部署 1.0.4（Windows 确认进程/热键/启动日志；UOS VM 停在登录界面，热键待登录后注册）。
 

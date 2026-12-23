@@ -28,7 +28,7 @@
 | 输出 | 复制到剪贴板、Quick Save（PNG）、贴图到屏幕 |
 | 贴图窗口 | 无边框、不占 Dock、始终置顶（Wayland 会话默认走 XWayland；无 XWayland 时回退原生 Wayland，失去置顶）；按图片原始像素 1:1 显示；**滚轮缩放 10%–800%**；四周为向外扩散的柔和阴影 + 很淡的白色高光；拖拽移动（关闭后按拖动位置恢复）、`Ctrl+C` 复制、`Ctrl+S` 保存、`Esc`/双击关闭（可恢复）、`Shift+Esc` 销毁 |
 | 剪贴板贴图 | 剪贴板是图片则直接贴图；是文字则渲染成图片再贴（`paste --plain "文本"` 可显式指定）；没有显式内容时先恢复关闭的贴图；Linux 同时支持 X11 与 Wayland data-control，复制后由后台进程持有直到被新内容覆盖 |
-| 剪贴板历史（扩展，仅 Linux） | 守护进程用 XFixes 事件记录 `CLIPBOARD` 的 UTF-8 纯文本与位图图片（图片优先、SHA-256 全局去重并提前到最新；默认 500 条 / 200MB / 单条 50MB，超限图片若同时有纯链接文本则只记链接）。`Alt+V`、托盘「剪贴板历史」或 `pin-tool clipboard` 打开内置面板：搜索、预览、Enter 回写剪贴板、删除；UOS 20 X11 原生，Ubuntu Wayland 经 XWayland，无 XWayland 时停在只读并提示原因 |
+| 剪贴板历史（扩展，Linux + Windows） | 守护进程记录 UTF-8 纯文本与位图图片（图片优先、SHA-256 全局去重并提前到最新；默认 500 条 / 200MB / 单条 50MB，超限图片若同时有纯链接文本则只记链接）。Linux 用 XFixes 监听 X11/XWayland `CLIPBOARD`（UOS 20 原生、Ubuntu Wayland 经 XWayland）；Windows 10/11 用 `AddClipboardFormatListener` 监听系统剪贴板。`Alt+V`、托盘「剪贴板历史」或 `pin-tool clipboard` 打开内置面板：搜索、预览、Enter 回写剪贴板、删除 |
 | 配置 | `~/.config/pin-tool/config.json`（默认输出、Quick Save/历史目录、历史回放是否循环、贴图后端、关闭恢复上限、开机自启、截图/贴图/剪贴板历史全局热键、剪贴板历史开关与最大条数、截图界面「快速保存并复制路径」快捷键 `quick_save_path_hotkey`、热键后端、OCR 接口/Key/模型与自动复制） |
 | 首选项 | 托盘「首选项…」或 `pin-tool preferences` 打开中文 GUI：字段就地校验、`~` 展开、保存前确认；开机自启点击即时生效；截图/贴图/剪贴板历史热键及截图界面「快速保存并复制路径」快捷键可录制/改绑并显示实际生效值；可选择全局热键后端；OCR 分组配置智谱 API Key；剪贴板历史分组含启用开关、最大条数、监听状态与清空 |
 | 命令行 | `snip` / `paste` / `pin` / `capture` / `monitors` / `config` / `preferences` / `ocr` / `history` / `clipboard` / `show-images` / `hide-images` / `toggle-images` / `trigger` / `daemon`（无子命令时默认 daemon），参数见各子命令 `--help`（`ocr`、`clipboard` 为扩展） |
@@ -112,8 +112,8 @@ pin-tool ocr ./screenshot.png > 文字.txt      # 进度在 stderr，stdout 只�
 
 ### 截图界面快捷键（工具栏契约）
 
-- **全局热键共三个动作：「截图」「贴图」「剪贴板历史（仅 Linux 扩展）」**，默认 `F1` / `F3` / `Alt+V`，
-  可在首选项里改绑；Windows 仅使用前两个动作。截图界面内只保留必要的键盘操作：`Ctrl+C` 复制、`Ctrl+S` 保存、
+- **全局热键共三个动作：「截图」「贴图」「剪贴板历史」**，默认 `F1` / `F3` / `Alt+V`，
+  可在首选项里改绑（Linux 与 Windows 10/11 均支持剪贴板历史）。截图界面内只保留必要的键盘操作：`Ctrl+C` 复制、`Ctrl+S` 保存、
   `Ctrl+B` 快速保存并把 `@` 开头的图片绝对路径纯文本复制到剪贴板（默认键，可在首选项改绑；仅截图界面内生效，
   不是全局热键，普通选区与滚动长图预览都可用）、`Ctrl+Z` / `Ctrl+Shift+Z` 撤销/重做；
   同样的动作在工具栏上也有按钮（`Ctrl+B` 不新增工具栏按钮）。
@@ -321,16 +321,16 @@ PID、线程名的详细日志追加到 `~/.cache/pin-tool/debug.log`
   OCR 正文不写入截图历史。
 - 滚动截图（长图预览）不显示 OCR 按钮。
 
-## 剪贴板历史（扩展，仅 Linux：UOS 20 / Ubuntu）
+## 剪贴板历史（扩展，Linux：UOS 20 / Ubuntu；Windows 10/11）
 
 - **入口**：全局热键 `Alt+V`（首选项可改绑）、托盘右键菜单「剪贴板历史」；面板单实例常驻，再按一次切换关闭，`Esc` 关闭。
-- **捕获**：守护进程运行期间通过 XFixes 监听 X11/XWayland 的 `CLIPBOARD` 拥有者变化（不监听 PRIMARY 选区、不轮询），触发后读取系统剪贴板；UOS 20 的 X11 直接可用，Ubuntu GNOME Wayland 依赖 XWayland 镜像；没有 XWayland 或 XFixes 时监听停用并在首选项显示原因。**Windows 不提供此扩展**。
+- **捕获**：守护进程运行期间，Linux 通过 XFixes 监听 X11/XWayland 的 `CLIPBOARD` 拥有者变化（不监听 PRIMARY、不轮询），UOS 20 X11 直接可用，Ubuntu GNOME Wayland 依赖 XWayland 镜像，没有 XWayland/XFixes 时监听停用并提示原因；Windows 10/11 通过 `AddClipboardFormatListener` 接收 `WM_CLIPBOARDUPDATE` 通知后读取系统剪贴板。
 - **内容**：只记录 UTF-8 纯文本与静态位图图片；混合格式位图优先于纯文本。空内容跳过；纯空白文本照常记录；SHA-256 全局去重，重复内容提前到最新；OpenPinTool 自己复制的内容（截图、OCR、复制路径、历史写回）也照常记录并由去重提前。
 - **容量**：默认最多 500 条（首选项 1–5000），总容量固定 200MB，超出淘汰最旧。单条上限 50MB；超限图片若同一次复制另有纯链接文本（去空白后单行、≤8KB 的 `http/https/ftp` URL）只记录该链接，否则跳过本次捕获且不动已有历史。不提供收藏/固定。
-- **隐私**：检测到 `x-kde-passwordManagerHint` 标准敏感标记时跳过该条；未标记的应用无法可靠识别，可在首选项关闭记录或使用「清空剪贴板历史…」。
+- **隐私**：Linux 检测到 `x-kde-passwordManagerHint`、Windows 检测到 `ExcludeClipboardContentFromMonitorProcessing` 等标准敏感标记时跳过该条；未标记的应用无法可靠识别，可在首选项关闭记录或使用「清空剪贴板历史…」。
 - **面板**：左侧列表（最新在前）+ 右侧预览（文本可选中，图片等比缩放），顶部搜索框执行大小写不敏感子串匹配（不是 fzf 子序列匹配）；`↑/↓` 或 `Ctrl+P/N` 选择，`Enter`/双击写回剪贴板并关闭，`Esc` 关闭；搜索框为空时 `Delete` 删除选中项，`Ctrl+Delete` 始终可删。写回只改剪贴板，不自动注入 `Ctrl+V`，也不直接贴图/OCR。
-- **窗口**：UOS/X11 普通无边框 X11 窗口，在鼠标所在显示器工作区居中并请求跳过任务栏；Ubuntu Wayland 下优先以 XWayland 启动（关闭时尽量恢复 GNOME 输入源），无 XWayland 时由合成器摆放原生窗口。
-- **数据位置**：`~/.local/share/pin-tool/clipboard-history/`（`index.json` + `blobs/`，与截图历史 `history/` 分离，文件权限 0600）。
+- **窗口**：UOS/X11 普通无边框 X11 窗口，在鼠标所在显示器工作区居中并请求跳过任务栏；Ubuntu Wayland 下优先以 XWayland 启动（关闭时尽量恢复 GNOME 输入源），无 XWayland 时由合成器摆放原生窗口；Windows 为无边框工具窗口、不进任务栏，在鼠标所在显示器居中。
+- **数据位置**：Linux `~/.local/share/pin-tool/clipboard-history/`；Windows `%LOCALAPPDATA%\pin-tool\clipboard-history\`（`index.json` + `blobs/`，与截图历史分离，文件权限 0600）。
 - **命令行**（调试/脚本，不依赖外部选择器）：
 
   ```bash
@@ -376,8 +376,8 @@ src/
   notify.rs      Windows Toast / notify-send
   snip_control.rs Windows 截图控制事件（raise / pin，本地命名事件）
   clipboard.rs   剪贴板图片/文本
-  clipboard_history/  剪贴板历史（扩展）：store（索引/去重/容量）、hash（SHA-256）、
-                 capture（XFixes 监听与采集）、panel（内置面板与单实例控制）
+  clipboard_history/  剪贴板历史（扩展）：store（索引/去重/容量）、hash（SHA-256）、status、
+                 capture（Linux XFixes 监听与采集）、capture_windows（Windows 剪贴板监听）、panel（内置面板与单实例控制）
   config.rs      JSON 配置（加载告警、默认值）
   autostart.rs   Linux XDG 自启与 app id 条目；windows 子模块负责注册表 Run 值
   hotkey.rs      组合键解析、规范化与 portal trigger
@@ -427,7 +427,7 @@ gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore \
 pin-tool daemon        # 也可以直接运行 pin-tool（无子命令时默认进入守护进程）
 ```
 
-- 托盘菜单：截图 / 贴图 / 剪贴板历史（Linux 扩展）/ 首选项… / 打开配置目录 / 退出。
+- 托盘菜单：截图 / 贴图 / 剪贴板历史 / 首选项… / 打开配置目录 / 退出。
 - 同一个用户只允许一个守护进程。
 - 热键来自 `config.json` 的 `snip_hotkey` / `paste_hotkey` / `clipboard_hotkey`（默认 F1 / F3 / Alt+V；旧字段名
   `hotkey_snip` / `hotkey_paste` 仍兼容）。改键后约 1 秒内自动重绑，无需重启；
@@ -502,7 +502,7 @@ cp pin-tool/packaging/pin.tool.PinTool.desktop ~/.local/share/applications/
 （Wayland 全局热键的 app id）；关闭自启**不会**删除它，否则已授予的热键权限会一起失效。
 自启条目存在但 `Exec` 过期时，保存会顺带修正；文件不存在则不会因为保存而创建。
 
-**热键**：共三个动作（截图 / 贴图 / 剪贴板历史，后者仅 Linux），默认 `F1` / `F3` / `Alt+V`，可在首选项改绑。
+**热键**：共三个动作（截图 / 贴图 / 剪贴板历史），默认 `F1` / `F3` / `Alt+V`，可在首选项改绑。
 支持 `A`–`Z`、`0`–`9`、`F1`–`F24`、`PrintScreen`、`Insert`、`Delete`、`Home`、`End`、
 `PageUp`、`PageDown`、方向键、`Space`、`Tab`；字母、数字、`Space`、`Tab` 必须带至少一个
 修饰键（`Ctrl` / `Alt` / `Shift` / `Super`），功能键、`PrintScreen` 与导航键

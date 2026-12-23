@@ -234,10 +234,12 @@ impl Dirs {
 
     /// 剪贴板历史独立目录：与截图历史分开，两套清理互不影响。
     fn clipboard_history_dir(&self) -> PathBuf {
-        self.data
-            .clone()
-            .or_else(|| self.data_local.clone())
-            .or_else(|| self.home.clone())
+        #[cfg(windows)]
+        let root = self.data_local.clone().or_else(|| self.data.clone());
+        #[cfg(not(windows))]
+        let root = self.data.clone().or_else(|| self.data_local.clone());
+
+        root.or_else(|| self.home.clone())
             .unwrap_or_else(|| PathBuf::from("."))
             .join("pin-tool")
             .join("clipboard-history")

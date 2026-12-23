@@ -17,7 +17,7 @@ Linux
   详见包内 README-UOS.txt。Ubuntu 包的 pin-tool 可直接运行，也可复制到 ~/.local/bin。
 - 首次在 GNOME Wayland 截图会弹出系统授权，请选择允许；若拒绝，需在系统设置中重新授权。
 
-托盘菜单：截图 / 贴图 / 剪贴板历史（Linux 扩展）/ 首选项… / 打开配置目录 / 退出。
+托盘菜单：截图 / 贴图 / 剪贴板历史 / 首选项… / 打开配置目录 / 退出。
 - 同一用户只需运行一个常驻进程，重复启动不会再开第二个。
 - Windows 任务管理器中看到两个 pin-toolw.exe（其中一个命令行带 __snip-worker）是正常的。
 
@@ -113,9 +113,9 @@ Linux
 - 命令行 pin-tool ocr ./图片.png 会把识别正文输出到标准输出（可重定向保存为文本），
   进度和错误在标准错误显示。
 
-六、剪贴板历史（Linux 扩展：UOS 20 / Ubuntu）
---------------------------------------------
-Windows 版不提供此功能。常驻程序运行时会自动记录复制过的纯文本和图片（不记录 HTML/文件列表）。
+六、剪贴板历史（Linux：UOS 20 / Ubuntu；Windows 10/11）
+----------------------------------------------------
+常驻程序运行时会自动记录复制过的纯文本和图片（不记录 HTML/文件列表）。
 - 打开方式：按全局热键 Alt+V（可在首选项 → 快捷键改绑），或托盘右键菜单「剪贴板历史」。
   再按一次 Alt+V 或按 Esc 关闭；关闭只是隐藏，再次打开会回到最新记录。
 - 面板用法：顶部输入关键字搜索（支持系统输入法）；↑/↓ 或 Ctrl+P/N 选择，右侧预览；
@@ -125,15 +125,17 @@ Windows 版不提供此功能。常驻程序运行时会自动记录复制过的
   默认最多 500 条（首选项可调 1–5000），总容量 200MB，超出淘汰最旧；单条上限 50MB，
   超大图片若同时带有纯链接文本（整段只有一条 http/https/ftp 链接）则只记录该链接。
 - 首选项 → 剪贴板历史：可关闭记录（已有历史保留）、调整最大条数、查看监听状态并清空。
-  数据保存在 ~/.local/share/pin-tool/clipboard-history/，与截图历史分开。
+  Linux 数据保存在 ~/.local/share/pin-tool/clipboard-history/，Windows 保存在
+  %LOCALAPPDATA%\pin-tool\clipboard-history\，均与截图历史分开。
 - 现实限制：UOS 的 X11 桌面可直接记录；Ubuntu GNOME Wayland 依赖 XWayland，
-  没有 XWayland 时只显示「监听不可用」原因，已有历史仍可查看/复制。带系统「敏感内容」
-  标记的应用内容会被跳过，其余应用无法可靠识别；要彻底停止记录请关闭首选项里的启用开关。
+  没有 XWayland 时只显示「监听不可用」原因，已有历史仍可查看/复制；Windows 10/11 使用
+  系统剪贴板监听。带系统「敏感内容」标记的应用内容会被跳过，其余应用无法可靠识别；
+  要彻底停止记录请关闭首选项里的启用开关。
 
 七、首选项与配置修改
 --------------------
 日常修改设置都在首选项里完成：右键托盘 →「首选项…」，或运行 pin-tool preferences。
-窗口分为 常规 / 截图历史 / 剪贴板历史（Linux）/ 贴图 / OCR / 快捷键 / 关于。改完点「保存」，成功后窗口关闭，
+窗口分为 常规 / 截图历史 / 剪贴板历史 / 贴图 / OCR / 快捷键 / 关于。改完点「保存」，成功后窗口关闭，
 下一次截图、粘贴或贴图就使用新设置，无需重启；已打开的贴图不受影响。
 字段有误时会在输入框下方显示原因，修正后才能保存。点「取消」、Esc 或关窗时，如有未保存修改会先确认。
 
@@ -153,9 +155,9 @@ Windows 版不提供此功能。常驻程序运行时会自动记录复制过的
      X11 可稳定置顶、不占任务栏，非整数缩放时可能略模糊。切换只影响之后新贴出的图片。
    - 关闭贴图可恢复数：0–50，默认 1；0 表示关闭即销毁。只影响之后关闭的贴图。
 4. OCR：API Key、接口地址、模型、识别成功后自动复制，详见第五节。
-5. 剪贴板历史（Linux）：启用记录开关、最大条数（默认 500）、监听状态/错误、清空历史（会先确认）。
+5. 剪贴板历史：启用记录开关、最大条数（默认 500）、监听状态/错误、清空历史（会先确认）。
 6. 快捷键
-   - 截图热键、贴图热键、剪贴板历史热键（Linux）：默认 F1 / F3 / Alt+V，共三个全局动作。
+   - 截图热键、贴图热键、剪贴板历史热键：默认 F1 / F3 / Alt+V，共三个全局动作（Linux 与 Windows）。
      可直接输入，也可点「录制」后按键（录制时按 Esc 取消）。字母、数字、空格、Tab 必须搭配
      Ctrl / Alt / Shift / Super；F1–F24、PrintScreen、Insert、Delete、Home、End、PageUp、PageDown、
      方向键可单独使用；任意两个动作不能绑定同一个组合键。
@@ -179,6 +181,7 @@ Windows 版不提供此功能。常驻程序运行时会自动记录复制过的
     Windows 历史、运行时与日志：%LOCALAPPDATA%\pin-tool\
     Linux 历史：~/.local/share/pin-tool/history/
     Linux 剪贴板历史（扩展）：~/.local/share/pin-tool/clipboard-history/
+    Windows 剪贴板历史：%LOCALAPPDATA%\pin-tool\clipboard-history\
     Linux 运行时：$XDG_RUNTIME_DIR/pin-tool/；调试日志：~/.cache/pin-tool/debug.log
     （Windows 调试日志：%LOCALAPPDATA%\pin-tool\debug.log）
   历史底图不会自动清理，占用较大时会提示。可在终端清理：
@@ -203,7 +206,7 @@ Linux 解压目录内用 ./pin-tool，安装到 PATH 后可直接用 pin-tool。
   pin-tool history prune --max-mb 200   按容量清理历史
   pin-tool history clear                清空历史
   pin-tool clipboard list / decode <id> / delete <id> / clear
-                                        查看/输出/删除/清空剪贴板历史（Linux 扩展）
+                                        查看/输出/删除/清空剪贴板历史（扩展）
   pin-tool show-images / hide-images / toggle-images
                                         显示 / 隐藏 / 切换全部贴图
   pin-tool capture --out screen.png     不打开界面的抓屏（用于排查抓屏问题）

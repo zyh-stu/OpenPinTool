@@ -128,16 +128,7 @@ fn run() -> Result<()> {
         Command::InternalSnipWorker => commands::snip::run_worker(),
         Command::InternalClipboardImage => clipboard::serve_image_owner(),
         Command::InternalClipboardText => clipboard::serve_text_owner(),
-        Command::InternalClipboardPanel => {
-            #[cfg(target_os = "linux")]
-            {
-                clipboard_history::run_panel()
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                anyhow::bail!("剪贴板历史面板目前仅支持 Linux")
-            }
-        }
+        Command::InternalClipboardPanel => clipboard_history::run_panel(),
         Command::InternalPin {
             file,
             x,

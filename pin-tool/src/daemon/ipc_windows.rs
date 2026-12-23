@@ -117,6 +117,7 @@ pub(crate) struct CommandWaiter {
     stop: usize,
     snip: usize,
     paste: usize,
+    clipboard: usize,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -134,6 +135,7 @@ impl Drop for CommandWaiter {
         win_event::close_raw(self.stop);
         win_event::close_raw(self.snip);
         win_event::close_raw(self.paste);
+        win_event::close_raw(self.clipboard);
     }
 }
 
@@ -164,17 +166,31 @@ fn start_named(suffix: &str, tx: Sender<Command>) -> Result<CommandWaiter> {
                 return Err(err);
             }
         };
+    let clipboard = match win_event::create(
+        Some(&event_name(Request::ClipboardHistory, suffix)),
+        false,
+        "命令事件",
+    ) {
+        Ok(handle) => handle as usize,
+        Err(err) => {
+            win_event::close_raw(stop);
+            win_event::close_raw(snip);
+            win_event::close_raw(paste);
+            return Err(err);
+        }
+    };
 
-    // 线程只拿到裸句柄的数值，不拥有所有权；失败路径由外层关闭全部三个句柄。
+    // 线程只拿到裸句柄的数值，不拥有所有权；失败路径由外层关闭全部句柄。
     let join = std::thread::Builder::new()
         .name("pin-tool-ipc".into())
-        .spawn(move || wait_for_commands(stop, snip, paste, tx));
+        .spawn(move || wait_for_commands(stop, snip, paste, clipboard, tx));
     let join = match join {
         Ok(join) => join,
         Err(err) => {
             win_event::close_raw(stop);
             win_event::close_raw(snip);
             win_event::close_raw(paste);
+            win_event::close_raw(clipboard);
             return Err(err).context("无法启动命令通道线程");
         }
     };
@@ -182,19 +198,27 @@ fn start_named(suffix: &str, tx: Sender<Command>) -> Result<CommandWaiter> {
         stop,
         snip,
         paste,
+        clipboard,
         join: Some(join),
     })
 }
 
 /// 等待线程主体：只负责把事件转成命令，不关闭任何句柄。
-fn wait_for_commands(stop: usize, snip: usize, paste: usize, tx: Sender<Command>) {
-    let handles = [stop as HANDLE, snip as HANDLE, paste as HANDLE];
+fn wait_for_commands(
+    stop: usize,
+    snip: usize,
+    paste: usize,
+    clipboard: usize,
+    tx: Sender<Command>,
+) {
+    let handles = [stop as HANDLE, snip as HANDLE, paste as HANDLE, clipboard as HANDLE];
     loop {
-        let index = unsafe { WaitForMultipleObjects(3, handles.as_ptr(), 0, INFINITE) };
+        let index = unsafe { WaitForMultipleObjects(4, handles.as_ptr(), 0, INFINITE) };
         let request = match index {
             WAIT_OBJECT_0 => return,
             i if i == WAIT_OBJECT_0 + 1 => Request::Snip,
             i if i == WAIT_OBJECT_0 + 2 => Request::Paste,
+            i if i == WAIT_OBJECT_0 + 3 => Request::ClipboardHistory,
             _ => {
                 // WAIT_FAILED 或意外返回值：继续等只会立即重复返回，必须退出。
                 crate::debug_log!("daemon: 命令事件等待失败（index={index}），停止命令等待线程");

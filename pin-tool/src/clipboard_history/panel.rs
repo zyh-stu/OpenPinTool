@@ -7,6 +7,7 @@
 
 use anyhow::{Context, Result};
 use eframe::egui;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -19,30 +20,64 @@ const PANEL_SIZE: [f32; 2] = [860.0, 540.0];
 const LIST_WIDTH: f32 = 340.0;
 const SEARCH_PREVIEW_CHARS: usize = 5000;
 
-/// 面板进程的控制 socket 路径。
+enum Control {
+    Toggle,
+    Quit,
+}
+
+/// Linux 面板进程的控制 socket 路径。
+#[cfg(target_os = "linux")]
 pub fn socket_path() -> PathBuf {
     crate::config::runtime_dir().join("clipboard-panel.sock")
 }
 
-/// 打开/切换面板：已有常驻进程就走 socket，否则启动新进程。
+/// 打开/切换面板：已有常驻进程就通知它，否则启动新进程。
 pub fn toggle_panel() -> Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::net::UnixStream;
-
-    let path = socket_path();
-    if let Ok(mut stream) = UnixStream::connect(&path) {
-        stream.set_write_timeout(Some(Duration::from_secs(1))).ok();
-        if stream.write_all(b"toggle\n").is_ok() {
-            return Ok(());
-        }
+    #[cfg(target_os = "linux")]
+    {
+        return toggle_panel_linux();
     }
-    // 连接失败说明没有活着的面板：清理残留 socket 后启动新进程。
-    let _ = std::fs::remove_file(&path);
+    #[cfg(windows)]
+    {
+        return toggle_panel_windows();
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        anyhow::bail!("剪贴板历史面板目前仅支持 Linux / Windows")
+    }
+}
+
+/// 通知常驻面板退出（守护进程干净退出时调用，避免升级后残留旧版本进程）。
+pub fn shutdown_panel() {
+    #[cfg(target_os = "linux")]
+    shutdown_panel_linux();
+    #[cfg(windows)]
+    shutdown_panel_windows();
+}
+
+/// `__clipboard-panel` 内部命令入口。
+pub fn run_panel() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        return run_panel_linux();
+    }
+    #[cfg(windows)]
+    {
+        return run_panel_windows();
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        anyhow::bail!("剪贴板历史面板目前仅支持 Linux / Windows")
+    }
+}
+
+fn spawn_panel_process() -> Result<()> {
     let exe = crate::platform::windowless_executable()?;
     let mut command = std::process::Command::new(exe);
     command.arg("__clipboard-panel");
     // Ubuntu Wayland：有 XWayland 时强制面板走 X11，才能按鼠标所在显示器居中。
-    // UOS/X11 不受影响。
+    // UOS/X11 与 Windows 不受影响。
+    #[cfg(target_os = "linux")]
     if crate::platform::is_wayland() && std::env::var_os("DISPLAY").is_some() {
         command.env("PIN_TOOL_XWAYLAND", "1");
         command.env_remove("WAYLAND_DISPLAY");
@@ -57,8 +92,25 @@ pub fn toggle_panel() -> Result<()> {
     Ok(())
 }
 
-/// 通知常驻面板退出（守护进程干净退出时调用，避免升级后残留旧版本进程）。
-pub fn shutdown_panel() {
+#[cfg(target_os = "linux")]
+fn toggle_panel_linux() -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixStream;
+
+    let path = socket_path();
+    if let Ok(mut stream) = UnixStream::connect(&path) {
+        stream.set_write_timeout(Some(Duration::from_secs(1))).ok();
+        if stream.write_all(b"toggle\n").is_ok() {
+            return Ok(());
+        }
+    }
+    // 连接失败说明没有活着的面板：清理残留 socket 后启动新进程。
+    let _ = std::fs::remove_file(&path);
+    spawn_panel_process()
+}
+
+#[cfg(target_os = "linux")]
+fn shutdown_panel_linux() {
     use std::io::Write as _;
     use std::os::unix::net::UnixStream;
     if let Ok(mut stream) = UnixStream::connect(socket_path()) {
@@ -67,13 +119,8 @@ pub fn shutdown_panel() {
     }
 }
 
-enum Control {
-    Toggle,
-    Quit,
-}
-
-/// `__clipboard-panel` 入口：绑定单实例 socket 后运行常驻窗口。
-pub fn run_panel() -> Result<()> {
+#[cfg(target_os = "linux")]
+fn run_panel_linux() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
 
@@ -96,7 +143,8 @@ pub fn run_panel() -> Result<()> {
                 .with_context(|| format!("无法监听面板控制通道 {}", path.display()))?
         }
         Err(err) => {
-            return Err(err).with_context(|| format!("无法监听面板控制通道 {}", path.display()))
+            return Err(err)
+                .with_context(|| format!("无法监听面板控制通道 {}", path.display()))
         }
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
@@ -136,6 +184,115 @@ pub fn run_panel() -> Result<()> {
         })
         .ok();
 
+    let result = run_panel_window(toggle_rx, shared_ctx);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+#[cfg(windows)]
+fn panel_event_names() -> (String, String) {
+    let raw = std::env::var("USERNAME").unwrap_or_default();
+    let mut user: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if user.is_empty() {
+        user.push_str("user");
+    }
+    (
+        format!(r"Local\pin-tool-clipboard-panel-{user}-toggle"),
+        format!(r"Local\pin-tool-clipboard-panel-{user}-quit"),
+    )
+}
+
+#[cfg(windows)]
+fn toggle_panel_windows() -> Result<()> {
+    use crate::platform::win_event;
+    let (toggle, _) = panel_event_names();
+    if let Ok(handle) = win_event::open(&toggle, "剪贴板面板事件", "") {
+        let set_error = win_event::set(handle);
+        win_event::close(handle);
+        if let Err(code) = set_error {
+            anyhow::bail!("无法切换剪贴板面板（SetEvent 错误 {code}）");
+        }
+        return Ok(());
+    }
+    spawn_panel_process()
+}
+
+#[cfg(windows)]
+fn shutdown_panel_windows() {
+    use crate::platform::win_event;
+    let (_, quit) = panel_event_names();
+    if let Ok(handle) = win_event::open(&quit, "剪贴板面板退出事件", "") {
+        let _ = win_event::set(handle);
+        win_event::close(handle);
+    }
+}
+
+#[cfg(windows)]
+fn run_panel_windows() -> Result<()> {
+    use crate::platform::win_event;
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
+
+    let (toggle_name, quit_name) = panel_event_names();
+    // 已存在常驻面板：通知它切换后退出，保持单实例。
+    if let Ok(handle) = win_event::open(&toggle_name, "剪贴板面板事件", "") {
+        let _ = win_event::set(handle);
+        win_event::close(handle);
+        return Ok(());
+    }
+    let toggle = win_event::create(Some(&toggle_name), false, "剪贴板面板事件")?;
+    let quit = match win_event::create(Some(&quit_name), false, "剪贴板面板退出事件") {
+        Ok(handle) => handle,
+        Err(err) => {
+            win_event::close(toggle);
+            return Err(err);
+        }
+    };
+
+    let (toggle_tx, toggle_rx) = mpsc::channel::<Control>();
+    let shared_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let ctx_for_listener = shared_ctx.clone();
+    let toggle_raw = toggle as usize;
+    let quit_raw = quit as usize;
+    std::thread::Builder::new()
+        .name("pin-tool-panel-ctl".into())
+        .spawn(move || {
+            let handles = [toggle_raw as HANDLE, quit_raw as HANDLE];
+            loop {
+                let index = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                let control = if index == WAIT_OBJECT_0 {
+                    Control::Toggle
+                } else if index == WAIT_OBJECT_0 + 1 {
+                    Control::Quit
+                } else {
+                    break;
+                };
+                let quit_flag = matches!(control, Control::Quit);
+                let _ = toggle_tx.send(control);
+                if let Ok(guard) = ctx_for_listener.lock() {
+                    if let Some(ctx) = guard.as_ref() {
+                        ctx.request_repaint();
+                    }
+                }
+                if quit_flag {
+                    break;
+                }
+            }
+            win_event::close_raw(toggle_raw);
+            win_event::close_raw(quit_raw);
+        })
+        .ok();
+
+    run_panel_window(toggle_rx, shared_ctx)
+}
+
+fn run_panel_window(
+    toggle_rx: Receiver<Control>,
+    shared_ctx: Arc<Mutex<Option<egui::Context>>>,
+) -> Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
         .with_inner_size(PANEL_SIZE)
@@ -149,8 +306,11 @@ pub fn run_panel() -> Result<()> {
         viewport = viewport.with_position(pos);
     }
     let options = crate::renderer::native_options_transient(viewport);
+    #[cfg(target_os = "linux")]
     let previous_active = x11_active_window();
-    let result = crate::renderer::run_native(
+    #[cfg(not(target_os = "linux"))]
+    let previous_active = None;
+    crate::renderer::run_native(
         "pin-tool-clipboard-panel",
         options,
         Box::new(move |cc| {
@@ -164,9 +324,8 @@ pub fn run_panel() -> Result<()> {
                 previous_active,
             )))
         }),
-    );
-    let _ = std::fs::remove_file(&path);
-    result.map_err(|err| anyhow::anyhow!("无法打开剪贴板历史面板：{err}"))
+    )
+    .map_err(|err| anyhow::anyhow!("无法打开剪贴板历史面板：{err}"))
 }
 
 /// 计算面板在鼠标所在显示器可用区域居中的位置（egui 逻辑点）。
@@ -244,7 +403,38 @@ fn center_position(size: [f32; 2]) -> Option<egui::Pos2> {
         );
         Some(pos)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let monitors = xcap::Monitor::all().ok()?;
+        let (px, py) = crate::platform::cursor_position().unwrap_or((0, 0));
+        let monitor = monitors
+            .iter()
+            .find(|m| {
+                let (x, y, w, h) = (
+                    m.x().unwrap_or(0),
+                    m.y().unwrap_or(0),
+                    m.width().unwrap_or(0) as i32,
+                    m.height().unwrap_or(0) as i32,
+                );
+                px >= x && px < x + w && py >= y && py < y + h
+            })
+            .or_else(|| monitors.iter().find(|m| m.is_primary().unwrap_or(false)))
+            .or_else(|| monitors.first())?;
+        let scale = monitor
+            .scale_factor()
+            .ok()
+            .filter(|s| (0.5..=5.0).contains(s))
+            .unwrap_or(1.0);
+        let logical_x = monitor.x().ok()? as f32 / scale;
+        let logical_y = monitor.y().ok()? as f32 / scale;
+        let logical_w = monitor.width().ok()? as f32 / scale;
+        let logical_h = monitor.height().ok()? as f32 / scale;
+        Some(egui::Pos2::new(
+            logical_x + ((logical_w - size[0]) / 2.0).max(0.0),
+            logical_y + ((logical_h - size[1]) / 2.0).max(0.0),
+        ))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = size;
         None
@@ -367,6 +557,7 @@ impl PanelApp {
 
     fn show_panel(&mut self, ctx: &egui::Context) {
         crate::debug_log!("clipboard-panel: show");
+        #[cfg(target_os = "linux")]
         if let Some(active) = x11_active_window() {
             self.previous_active = Some(active);
         }
@@ -378,8 +569,11 @@ impl PanelApp {
         self.ime_snapshot = gnome_input_source();
         self.ime_touched = false;
         // 每次重新显示后都重新补 skip-taskbar：DDE 映射完成时可能把早先写入的状态清掉。
-        self.x11_taskbar_attempts = 0;
-        self.x11_taskbar_next_retry = Instant::now();
+        #[cfg(target_os = "linux")]
+        {
+            self.x11_taskbar_attempts = 0;
+            self.x11_taskbar_next_retry = Instant::now();
+        }
         if let Some(pos) = center_position(PANEL_SIZE) {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
         }
@@ -400,8 +594,13 @@ impl PanelApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         // 隐藏（unmap）后把焦点还给打开面板前的窗口；即使窗口管理器已自动切换，
         // 这条 EWMH 请求也只是重复一次相同目标。
+        #[cfg(target_os = "linux")]
         if let Some(previous) = self.previous_active.take() {
             x11_activate_window(previous);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.previous_active = None;
         }
         self.visible = false;
         if !self.ime_touched {
@@ -589,6 +788,7 @@ impl eframe::App for PanelApp {
             self.first_frame = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        #[cfg(target_os = "linux")]
         if self.x11_taskbar_attempts < 40
             && std::env::var_os("DISPLAY").is_some()
             && Instant::now() >= self.x11_taskbar_next_retry
@@ -605,16 +805,25 @@ impl eframe::App for PanelApp {
             // X11 上没有可靠可用的 `viewport.focused`：第二次显示时 winit 可能还保留
             // 上一次的 focused=true，导致重试被提前取消，DDE 未真正切换活动窗口。
             // 以 X11 `_NET_ACTIVE_WINDOW == 本面板窗口` 为准确认焦点。
-            let x11 = std::env::var_os("DISPLAY").is_some();
+            let x11 = cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_some();
             let viewport_focused = ctx.input(|i| i.viewport().focused == Some(true));
+            // 先至少发一次 Focus 再接受 focused=true，避免隐藏前的旧状态让重试提前结束。
+            let focused_after_focus_command = self.focus_retries_left < 12 && viewport_focused;
             let focus_confirmed = if x11 {
-                viewport_focused
-                    && matches!(
-                        (x11_own_window(), x11_active_window()),
-                        (Some(own), Some(active)) if own == active
-                    )
+                #[cfg(target_os = "linux")]
+                {
+                    focused_after_focus_command
+                        && matches!(
+                            (x11_own_window(), x11_active_window()),
+                            (Some(own), Some(active)) if own == active
+                        )
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    focused_after_focus_command
+                }
             } else {
-                viewport_focused
+                focused_after_focus_command
             };
             if focus_confirmed {
                 self.focus_retries_left = 0;
@@ -624,6 +833,7 @@ impl eframe::App for PanelApp {
                 self.focus_retries_left -= 1;
                 self.focus_next_at = Some(Instant::now() + Duration::from_millis(80));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                #[cfg(target_os = "linux")]
                 if let Some(window) = x11_own_window() {
                     x11_activate_window(window);
                 }
@@ -834,6 +1044,7 @@ impl eframe::App for PanelApp {
 /// winit 的 `with_taskbar(false)` 只作用于 Windows；UOS 的 DDE 会把普通窗口
 /// 放进任务栏。这里按 `_NET_WM_PID` 找到本进程的顶层窗口并发 EWMH 请求，
 /// 失败只是仍出现在任务栏，不影响面板功能。
+#[cfg(target_os = "linux")]
 fn skip_taskbar_self() -> anyhow::Result<bool> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
@@ -895,6 +1106,7 @@ fn skip_taskbar_self() -> anyhow::Result<bool> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn x11_own_window() -> Option<u32> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
@@ -931,6 +1143,7 @@ fn x11_own_window() -> Option<u32> {
     None
 }
 
+#[cfg(target_os = "linux")]
 fn x11_active_window() -> Option<u32> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
@@ -954,6 +1167,7 @@ fn x11_active_window() -> Option<u32> {
     active
 }
 
+#[cfg(target_os = "linux")]
 fn x11_activate_window(window: u32) {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt as _, EventMask};
@@ -988,6 +1202,10 @@ fn x11_activate_window(window: u32) {
 
 /// 面板显示/首次创建后在独立线程里短促重试 X11 聚焦，不依赖 egui 重绘定时器
 /// （失焦窗口在 XWayland/DDE 上的 `request_repaint_after` 可能被拖到约 1 秒后才唤醒）。
+#[cfg(not(target_os = "linux"))]
+fn spawn_x11_focus_retry() {}
+
+#[cfg(target_os = "linux")]
 fn spawn_x11_focus_retry() {
     if std::env::var_os("DISPLAY").is_none() {
         return;
@@ -1009,6 +1227,7 @@ fn spawn_x11_focus_retry() {
         });
 }
 
+#[cfg(target_os = "linux")]
 fn gnome_input_source() -> Option<String> {
     if !crate::platform::is_gnome() {
         return None;
@@ -1025,6 +1244,15 @@ fn gnome_input_source() -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+#[cfg(not(target_os = "linux"))]
+fn gnome_input_source() -> Option<String> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn restore_gnome_input_source(_snapshot: Option<&str>) {}
+
+#[cfg(target_os = "linux")]
 fn restore_gnome_input_source(snapshot: Option<&str>) {
     let Some(snapshot) = snapshot else { return };
     if !crate::platform::is_gnome() {

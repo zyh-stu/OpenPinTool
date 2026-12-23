@@ -170,10 +170,7 @@ struct PreferencesApp {
     restore_confirm: bool,
     clear_clipboard_confirm: bool,
     clipboard_notice: Option<String>,
-    #[cfg(target_os = "linux")]
     clipboard_capture_status: Option<crate::clipboard_history::CaptureStatus>,
-    /// 剪贴板历史的已有条数；`store` 跨平台可编译，Windows 上虽不显示入口，
-    /// 但清空确认弹层仍引用该字段，因此不按平台 cfg 掉。
     clipboard_count: usize,
     /// 用户已经确认放弃修改或保存成功：下一次 Close 请求直接放行。
     close_approved: bool,
@@ -224,7 +221,6 @@ impl PreferencesApp {
             restore_confirm: false,
             clear_clipboard_confirm: false,
             clipboard_notice: None,
-            #[cfg(target_os = "linux")]
             clipboard_capture_status: crate::clipboard_history::read_capture_status(),
             clipboard_count: crate::clipboard_history::store::load_entries()
                 .map(|entries| entries.len())
@@ -352,10 +348,7 @@ impl PreferencesApp {
         self.clipboard_count = crate::clipboard_history::store::load_entries()
             .map(|entries| entries.len())
             .unwrap_or(0);
-        #[cfg(target_os = "linux")]
-        {
-            self.clipboard_capture_status = crate::clipboard_history::read_capture_status();
-        }
+        self.clipboard_capture_status = crate::clipboard_history::read_capture_status();
     }
 
     /// 标题栏未保存标记：底部也有文字，但标题在任务栏里也看得到。
@@ -785,7 +778,6 @@ impl PreferencesApp {
         );
     }
 
-    #[cfg(target_os = "linux")]
     fn section_clipboard_history(&mut self, ui: &mut egui::Ui, errors: &[FieldError]) {
         section(ui, "剪贴板历史");
         form_hint(
@@ -801,7 +793,7 @@ impl PreferencesApp {
         });
         form_hint(
             ui,
-            "关闭后停止记录新内容，已有历史保留；守护进程运行时通过 XFixes 事件监听 CLIPBOARD。",
+            "关闭后停止记录新内容，已有历史保留；守护进程运行时监听系统剪贴板变化（Linux X11/XWayland / Windows）。",
         );
         ui.add_space(4.0);
         form_row(ui, "最大条数", |ui| {
@@ -1245,7 +1237,6 @@ impl eframe::App for PreferencesApp {
                     self.show_hints(ui, &hints);
                     self.section_common(ui, &errors);
                     self.section_history(ui, &errors);
-                    #[cfg(target_os = "linux")]
                     self.section_clipboard_history(ui, &errors);
                     self.section_pin(ui, &errors);
                     self.section_ocr(ui, &errors);

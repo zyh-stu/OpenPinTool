@@ -12,38 +12,29 @@ pub mod store;
 
 #[cfg(target_os = "linux")]
 mod capture;
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+#[path = "capture_windows.rs"]
+mod capture_windows;
 mod panel;
+mod status;
 
 pub use store::DEFAULT_MAX_ITEMS;
 
-#[cfg(target_os = "linux")]
-pub use capture::read_status as read_capture_status;
-#[cfg(target_os = "linux")]
-pub use capture::CaptureStatus;
-#[cfg(target_os = "linux")]
+pub use status::read_status as read_capture_status;
+pub use status::CaptureStatus;
 pub use panel::{run_panel, shutdown_panel, toggle_panel};
-#[cfg(not(target_os = "linux"))]
-pub fn toggle_panel() -> Result<()> {
-    anyhow::bail!("剪贴板历史面板目前仅支持 Linux")
-}
-#[cfg(not(target_os = "linux"))]
-pub fn run_panel() -> Result<()> {
-    anyhow::bail!("剪贴板历史面板目前仅支持 Linux")
-}
-#[cfg(not(target_os = "linux"))]
-pub fn shutdown_panel() {}
 
-/// 守护进程启动后台监听（仅 Linux）。
+/// 守护进程启动后台监听（Linux XFixes / Windows 剪贴板监听）。
 pub fn spawn_watcher() {
     #[cfg(target_os = "linux")]
     capture::spawn_watcher();
+    #[cfg(windows)]
+    capture_windows::spawn_watcher();
 }
 
 /// 守护进程干净退出时清理监听状态文件（下次启动会重新上报）。
 pub fn remove_capture_status() {
-    #[cfg(target_os = "linux")]
-    capture::remove_status();
+    status::remove_status();
 }
 
 pub fn cli_list() -> Result<()> {

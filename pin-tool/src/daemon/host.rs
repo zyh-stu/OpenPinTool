@@ -86,6 +86,7 @@ impl WindowsHost {
                 None
             }
         };
+        crate::clipboard_history::spawn_watcher();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let thread_stop = stop.clone();
         // 手写事件：停止时 `SetEvent` 能立即打断等待，不必等配置轮询超时。
@@ -162,6 +163,8 @@ impl Host for WindowsHost {
         }
         // 宿主线程已退出；`CommandWaiter::Drop` 会先停止独立等待线程，再关闭事件句柄。
         self._ipc = None;
+        crate::clipboard_history::shutdown_panel();
+        crate::clipboard_history::remove_capture_status();
     }
 }
 
@@ -209,6 +212,7 @@ fn windows_host_loop(
     let menu = Menu::new();
     let snip_item = MenuItem::new("截图", true, None);
     let paste_item = MenuItem::new("贴图", true, None);
+    let clipboard_item = MenuItem::new("剪贴板历史", true, None);
     let prefs_item = MenuItem::new("首选项…", true, None);
     let open_item = MenuItem::new("打开配置目录", true, None);
     let quit_item = MenuItem::new("退出", true, None);
@@ -216,6 +220,7 @@ fn windows_host_loop(
         .append_items(&[
             &snip_item,
             &paste_item,
+            &clipboard_item,
             &PredefinedMenuItem::separator(),
             &prefs_item,
             &open_item,
@@ -265,6 +270,8 @@ fn windows_host_loop(
                 let _ = tx.send(Command::Snip);
             } else if event.id == *paste_item.id() {
                 let _ = tx.send(Command::Paste);
+            } else if event.id == *clipboard_item.id() {
+                let _ = tx.send(Command::ClipboardHistory);
             } else if event.id == *prefs_item.id() {
                 let _ = tx.send(Command::Preferences);
             } else if event.id == *open_item.id() {
@@ -305,7 +312,7 @@ fn windows_host_loop(
                     let actual = [
                         registered.snip.as_ref().map(|slot| slot.hotkey),
                         registered.paste.as_ref().map(|slot| slot.hotkey),
-                        None,
+                        registered.clipboard.as_ref().map(|slot| slot.hotkey),
                     ];
                     let decision =
                         crate::hotkey_runtime::decide_with_actual(&config, actual, &latest);
@@ -315,13 +322,16 @@ fn windows_host_loop(
                         crate::hotkey_runtime::RebindDecision::Rebind {
                             snip,
                             paste,
-                            clipboard: _,
+                            clipboard,
                         } => {
                             // 目标按动作取自 `decide`：`target: None` 表示「沿用当前
                             // 绑定」，绝不能重新 `resolve(config)`，否则配置非法时会把
                             // 正在生效的自定义键换成默认 F1/F3（DMN-2）。
-                            let updates = rebind_updates(&config, &snip, &paste);
-                            let status = if snip.target.is_some() || paste.target.is_some() {
+                            let updates = rebind_updates(&config, &snip, &paste, &clipboard);
+                            let status = if snip.target.is_some()
+                                || paste.target.is_some()
+                                || clipboard.target.is_some()
+                            {
                                 apply_hotkeys(manager.as_ref(), &updates, &mut registered)
                             } else {
                                 // 只改了别名/大小写，或新值非法但旧键仍可用：
@@ -433,11 +443,12 @@ struct ActionSlot {
 struct RegisteredHotkeys {
     snip: Option<ActionSlot>,
     paste: Option<ActionSlot>,
+    clipboard: Option<ActionSlot>,
     /// 仍未生效的动作最近一次失败原因。
     ///
     /// 没有单独字段的话，改另一个动作时本轮的错误集里没有它，状态文件就会被写成
     /// `actual: null, error: null`，用户再也看不到「为什么这个键没绑上」（L29）。
-    last_error: [Option<String>; 2],
+    last_error: [Option<String>; 3],
 }
 
 #[cfg(windows)]
@@ -458,12 +469,19 @@ impl RegisteredHotkeys {
         {
             return Some(Command::Paste);
         }
+        if self
+            .clipboard
+            .as_ref()
+            .is_some_and(|slot| slot.native.id() == id)
+        {
+            return Some(Command::ClipboardHistory);
+        }
         None
     }
 
     /// 干净退出：只解绑真正注册成功的键（失败的动作没有句柄可解）。
     fn unregister_all<R: Registry>(&mut self, registry: &mut R) {
-        let slots = [self.snip.take(), self.paste.take()];
+        let slots = [self.snip.take(), self.paste.take(), self.clipboard.take()];
         for slot in slots.into_iter().flatten() {
             registry.unregister(slot.native);
         }
@@ -474,14 +492,19 @@ impl RegisteredHotkeys {
         let slot = match action {
             Action::Snip => self.snip.as_ref(),
             Action::Paste => self.paste.as_ref(),
+            Action::Clipboard => self.clipboard.as_ref(),
         };
         slot.map(|slot| slot.text.as_str())
     }
 
     /// 未生效动作保留上一次失败原因；已生效动作随本轮错误集更新（成功即清空）。
     fn retain_unbound_errors(&mut self, status: &mut crate::hotkey_runtime::HotkeyStatus) {
-        let bound = [self.snip.is_some(), self.paste.is_some()];
-        let entries = [&mut status.snip, &mut status.paste];
+        let bound = [
+            self.snip.is_some(),
+            self.paste.is_some(),
+            self.clipboard.is_some(),
+        ];
+        let entries = [&mut status.snip, &mut status.paste, &mut status.clipboard];
         for (idx, entry) in entries.into_iter().enumerate() {
             if !bound[idx] && entry.error.is_none() {
                 entry.error = self.last_error[idx].clone();
@@ -498,6 +521,7 @@ impl RegisteredHotkeys {
 enum Action {
     Snip,
     Paste,
+    Clipboard,
 }
 
 #[cfg(windows)]
@@ -531,6 +555,7 @@ impl ActionUpdate {
 struct ActionUpdates {
     snip: ActionUpdate,
     paste: ActionUpdate,
+    clipboard: ActionUpdate,
 }
 
 #[cfg(windows)]
@@ -539,6 +564,7 @@ impl ActionUpdates {
         match action {
             Action::Snip => &self.snip,
             Action::Paste => &self.paste,
+            Action::Clipboard => &self.clipboard,
         }
     }
 }
@@ -559,6 +585,11 @@ fn startup_updates(config: &Config) -> ActionUpdates {
             configured: Some(config.paste_hotkey.clone()),
             error: resolved.paste_error,
         },
+        clipboard: ActionUpdate {
+            target: Some(resolved.clipboard),
+            configured: Some(config.clipboard_hotkey.clone()),
+            error: resolved.clipboard_error,
+        },
     }
 }
 
@@ -571,6 +602,7 @@ fn rebind_updates(
     config: &Config,
     snip: &crate::hotkey_runtime::ActionDecision,
     paste: &crate::hotkey_runtime::ActionDecision,
+    clipboard: &crate::hotkey_runtime::ActionDecision,
 ) -> ActionUpdates {
     ActionUpdates {
         snip: ActionUpdate {
@@ -582,6 +614,11 @@ fn rebind_updates(
             target: paste.target,
             configured: Some(config.paste_hotkey.clone()),
             error: paste.error.clone(),
+        },
+        clipboard: ActionUpdate {
+            target: clipboard.target,
+            configured: Some(config.clipboard_hotkey.clone()),
+            error: clipboard.error.clone(),
         },
     }
 }
@@ -598,6 +635,9 @@ fn status_without_rebind(
     let mut status = HotkeyStatus::new(Backend::Windows);
     status.snip = updates.snip.status(registered.actual_text(Action::Snip));
     status.paste = updates.paste.status(registered.actual_text(Action::Paste));
+    status.clipboard = updates
+        .clipboard
+        .status(registered.actual_text(Action::Clipboard));
     registered.retain_unbound_errors(&mut status);
     status
 }
@@ -615,13 +655,14 @@ fn apply_hotkeys(
         // `actual` 仍取自槽位（启动时为空），绝不谎报。
         let mut status = HotkeyStatus::new(Backend::Windows);
         let reason = "全局热键不可用（无法创建 RegisterHotKey 管理器）";
-        for action in [Action::Snip, Action::Paste] {
+        for action in [Action::Snip, Action::Paste, Action::Clipboard] {
             let update = updates.get(action);
             let mut action_status = update.status(registered.actual_text(action));
             action_status.error = Some(combine_errors(update.error.as_deref(), reason));
             match action {
                 Action::Snip => status.snip = action_status,
                 Action::Paste => status.paste = action_status,
+                Action::Clipboard => status.clipboard = action_status,
             }
         }
         registered.retain_unbound_errors(&mut status);
@@ -653,11 +694,17 @@ fn apply_updates<R: Registry>(
     // 阶段一：只处理真的要换键的动作；目标为空或与当前键相同都不动注册。
     let snip_target = desired_target(&updates.snip, &registered.snip);
     let paste_target = desired_target(&updates.paste, &registered.paste);
+    let clipboard_target = desired_target(&updates.clipboard, &registered.clipboard);
     let snip_previous = snip_target.and_then(|_| registered.snip.take());
     let paste_previous = paste_target.and_then(|_| registered.paste.take());
-    for previous in [snip_previous.as_ref(), paste_previous.as_ref()]
-        .into_iter()
-        .flatten()
+    let clipboard_previous = clipboard_target.and_then(|_| registered.clipboard.take());
+    for previous in [
+        snip_previous.as_ref(),
+        paste_previous.as_ref(),
+        clipboard_previous.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
     {
         registry.unregister(previous.native);
     }
@@ -676,6 +723,13 @@ fn apply_updates<R: Registry>(
         &mut registered.paste,
         paste_target,
         paste_previous,
+    );
+    status.clipboard = apply_action(
+        registry,
+        &updates.clipboard,
+        &mut registered.clipboard,
+        clipboard_target,
+        clipboard_previous,
     );
     status
 }
@@ -851,6 +905,7 @@ mod windows_hotkey_tests {
         let updates = ActionUpdates {
             snip: decision,
             paste: update(None, "F3"),
+            clipboard: update(None, "Alt+V"),
         };
 
         let status = apply_updates(&mut registry, &updates, &mut registered);
@@ -878,6 +933,7 @@ mod windows_hotkey_tests {
         let updates = ActionUpdates {
             snip: update(Some("F1"), "F1"),
             paste: update(None, "F3"),
+            clipboard: update(None, "Alt+V"),
         };
 
         let status = apply_updates(&mut registry, &updates, &mut registered);
@@ -898,6 +954,7 @@ mod windows_hotkey_tests {
         let updates = ActionUpdates {
             snip: update(Some("Ctrl+F9"), "Ctrl+F9"),
             paste: update(None, "F3"),
+            clipboard: update(None, "Alt+V"),
         };
 
         let status = apply_updates(&mut registry, &updates, &mut registered);
@@ -920,6 +977,7 @@ mod windows_hotkey_tests {
         let updates = ActionUpdates {
             snip: update(Some("F3"), "F3"),
             paste: update(Some("F1"), "F1"),
+            clipboard: update(None, "Alt+V"),
         };
 
         let status = apply_updates(&mut registry, &updates, &mut registered);
@@ -940,6 +998,7 @@ mod windows_hotkey_tests {
         let updates = ActionUpdates {
             snip: update(Some("F1"), "F1"),
             paste: update(Some("F3"), "F3"),
+            clipboard: update(None, "Alt+V"),
         };
 
         let status = apply_updates(&mut registry, &updates, &mut registered);
@@ -970,6 +1029,7 @@ mod windows_hotkey_tests {
         let updates = ActionUpdates {
             snip: update(Some("Ctrl+F10"), "Ctrl+F10"),
             paste: update(None, "F3"),
+            clipboard: update(None, "Alt+V"),
         };
 
         let status = apply_updates(&mut registry, &updates, &mut registered);
@@ -998,6 +1058,7 @@ mod windows_hotkey_tests {
         let updates = ActionUpdates {
             snip: update(Some("Ctrl+F10"), "Ctrl+F10"),
             paste: update(None, "F3"),
+            clipboard: update(None, "Alt+V"),
         };
 
         let status = apply_updates(&mut registry, &updates, &mut registered);
@@ -1039,6 +1100,7 @@ mod windows_hotkey_tests {
                 error: Some("配置的截图热键「Ctrl+多媒体键」非法；保留原绑定 Ctrl+F9".into()),
             },
             paste: update(None, "F3"),
+            clipboard: update(None, "Alt+V"),
         };
 
         let status = status_without_rebind(&updates, &mut registered);
@@ -1066,6 +1128,7 @@ mod windows_hotkey_tests {
         let updates = ActionUpdates {
             snip: update(None, "Ctrl+F9"),
             paste: update(None, "F3"),
+            clipboard: update(None, "Alt+V"),
         };
         let status = status_without_rebind(&updates, &mut registered);
 
@@ -1102,13 +1165,13 @@ mod windows_hotkey_tests {
             snip_hotkey: "Ctrl+多媒体键".into(),
             ..old.clone()
         };
-        let crate::hotkey_runtime::RebindDecision::Rebind { snip, paste, .. } =
+        let crate::hotkey_runtime::RebindDecision::Rebind { snip, paste, clipboard } =
             crate::hotkey_runtime::decide(&old, &new)
         else {
             panic!("热键字段变了必须进入重绑分支");
         };
 
-        let updates = rebind_updates(&new, &snip, &paste);
+        let updates = rebind_updates(&new, &snip, &paste, &clipboard);
 
         assert_eq!(updates.snip.target, None, "非法新值必须保留旧绑定");
         assert!(updates.snip.error.is_some());

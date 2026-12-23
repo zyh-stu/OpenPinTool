@@ -5,11 +5,17 @@
 
 ## [未发布]
 
+## [1.1.0] - 2026-12-23
+
 ### 新增
 
 - **剪贴板历史（扩展，仅 Linux：UOS 20 / Ubuntu）**：守护进程用 XFixes 事件记录复制的纯文本与图片，SHA-256 去重/提前，默认 500 条、200MB、单条 50MB（超大图片可只退记纯链接）；带标准敏感标记的条目跳过。
 - 内置剪贴板历史面板（`Alt+V`，首选项可改绑；托盘「剪贴板历史」同入口）：子串搜索、文本/图片预览、Enter/双击写回剪贴板、删除；UOS/X11 原生居中并跳过任务栏，Ubuntu Wayland 经 XWayland，关闭时恢复 GNOME 输入源。
 - 首选项新增「剪贴板历史」分组（启用开关、最大条数、监听状态/错误、清空确认）；新增 CLI `pin-tool clipboard list / decode / delete / clear`；配置新增 `clipboard_hotkey` / `clipboard_history_enabled` / `clipboard_max_items`。
+
+### 变更
+
+- **截图 `Ctrl+B` 路径格式**：复制到剪贴板改为 `@` 开头的绝对路径纯文本（如 `@/home/.../xxx.png`、`@C:\...\xxx.png`），避免 opencode 等把裸本地图片路径自动识别成附件；仍先快速保存 PNG，保存失败不改剪贴板。贴图右键「复制图片路径」保持裸绝对路径。
 
 ### 修复
 

@@ -185,6 +185,15 @@ pub fn absolute_path_text(path: &Path) -> Result<String> {
     Ok(normalized.to_string_lossy().into_owned())
 }
 
+/// 截图 `Ctrl+B` 写入剪贴板的 `@` 开头的路径文本（仍是纯文本，不带引号/换行）。
+///
+/// 有些接收端（如 opencode）会把“看起来是已存在本地图片文件的裸绝对路径”自动转成
+/// 图片附件；加 `@` 前缀后它按普通文本插入，同时路径本体保持可读的绝对路径。
+/// 贴图右键「复制图片路径」仍是裸路径，不走这个函数。
+pub fn at_path_text(path: &Path) -> Result<String> {
+    absolute_path_text(path).map(|text| format!("@{text}"))
+}
+
 /// 原子写 PNG：历史底图这类「被索引引用」的文件必须先落盘再更新索引，
 /// 否则崩溃后索引会指向一张写了一半的图片。
 ///
@@ -753,6 +762,16 @@ mod tests {
             absolute_path_text(&absolute).unwrap(),
             expected.to_string_lossy()
         );
+    }
+
+    #[test]
+    fn at_path_text_prefixes_the_same_absolute_path() {
+        let relative = Path::new("some/relative/at-shot.png");
+        let absolute = absolute_path_text(relative).unwrap();
+        let text = at_path_text(relative).unwrap();
+        assert_eq!(text, format!("@{absolute}"));
+        assert_eq!(text.strip_prefix('@'), Some(absolute.as_str()));
+        assert!(Path::new(text.strip_prefix('@').unwrap()).is_absolute());
     }
 
     #[test]

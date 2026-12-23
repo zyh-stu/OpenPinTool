@@ -172,7 +172,8 @@ struct PreferencesApp {
     clipboard_notice: Option<String>,
     #[cfg(target_os = "linux")]
     clipboard_capture_status: Option<crate::clipboard_history::CaptureStatus>,
-    #[cfg(target_os = "linux")]
+    /// 剪贴板历史的已有条数；`store` 跨平台可编译，Windows 上虽不显示入口，
+    /// 但清空确认弹层仍引用该字段，因此不按平台 cfg 掉。
     clipboard_count: usize,
     /// 用户已经确认放弃修改或保存成功：下一次 Close 请求直接放行。
     close_approved: bool,
@@ -225,7 +226,6 @@ impl PreferencesApp {
             clipboard_notice: None,
             #[cfg(target_os = "linux")]
             clipboard_capture_status: crate::clipboard_history::read_capture_status(),
-            #[cfg(target_os = "linux")]
             clipboard_count: crate::clipboard_history::store::load_entries()
                 .map(|entries| entries.len())
                 .unwrap_or(0),
@@ -349,12 +349,12 @@ impl PreferencesApp {
         self.last_hotkey_refresh = Instant::now();
         self.daemon_running = daemon_running_at(&config::lock_path());
         self.hotkey_status = crate::hotkey_runtime::load();
+        self.clipboard_count = crate::clipboard_history::store::load_entries()
+            .map(|entries| entries.len())
+            .unwrap_or(0);
         #[cfg(target_os = "linux")]
         {
             self.clipboard_capture_status = crate::clipboard_history::read_capture_status();
-            self.clipboard_count = crate::clipboard_history::store::load_entries()
-                .map(|entries| entries.len())
-                .unwrap_or(0);
         }
     }
 

@@ -43,6 +43,9 @@ serde_json = "1"
 fs2 = "0.4"
 global-hotkey = "0.7"
 xcap = "0.4"
+# 剪贴板历史 SHA-256 去重：ring 已由 ureq/rustls 传递引入，这里直接用于
+# 内容哈希以获得平台优化实现（纯 Rust 标量版本在 50MB 文本上约慢 8 倍）。
+ring = "0.17"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13", features = ["screenshot", "screencast", "global_shortcuts", "wayland"] }

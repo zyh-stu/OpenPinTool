@@ -30,11 +30,11 @@ use anyhow::Result;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke};
 use image::RgbaImage;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::pin::spec::PinSpec;
 use crate::pin::state::ClosedPin;
+use crate::save_dialog::{choose_save_path, SavePathChoice};
 
 use menu::{
     menu_viewport_ui, menu_work_area, place_menu, MenuAction, MenuHandle, MenuShared,
@@ -42,9 +42,11 @@ use menu::{
 };
 use runtime_watch::{should_poll, RuntimeSnapshot, RuntimeWatcher};
 #[cfg(windows)]
+pub(crate) use window_style::find_pin_window;
+#[cfg(windows)]
 use window_style::{
-    apply_tool_window_style, find_menu_window, find_pin_window, install_menu_noactivate,
-    install_pin_msglog, install_pin_popup_style, install_popup_creation_hook,
+    apply_tool_window_style, find_menu_window, install_menu_noactivate, install_pin_msglog,
+    install_pin_popup_style, install_popup_creation_hook,
 };
 
 pub const PIN_PAD: f32 = 6.0;
@@ -1867,165 +1869,4 @@ impl eframe::App for PinApp {
 
         ctx.set_cursor_icon(egui::CursorIcon::Grab);
     }
-}
-
-pub(crate) enum SavePathChoice {
-    Picked(PathBuf),
-    Cancelled,
-    /// 系统里没有可用的文件对话框（Linux 缺 zenity/kdialog，或 Windows 的
-    /// `GetSaveFileNameW` 真的失败）。调用方可以退回默认路径，但必须告知用户。
-    Unavailable,
-}
-
-/// 弹出系统「另存为」对话框；`default` 既是初始文件名也是初始目录。
-///
-/// 取消与失败必须分开返回：用户点取消是明确表示不保存，调用方不能悄悄
-/// 退回 Quick Save 写一份；只有对话框本身不可用（平台缺失 / API 失败）才
-/// 值得兜底。
-#[cfg(windows)]
-pub(crate) fn choose_save_path(default: &std::path::Path) -> SavePathChoice {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetSaveFileNameW, OFN_EXPLORER, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
-        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-    };
-
-    // lpstrFile 同时承载「初始路径」和「用户选择」。GetSaveFileNameW 要求
-    // 调用前把初始文件名写进这个缓冲区，且 nMaxFile 覆盖整个缓冲区的 UTF-16
-    // 容量；32768 个码元与 Win32 长路径上限同量级，常规路径绰绰有余。
-    const MAX_FILE_UNITS: usize = 32768;
-    let mut file: Vec<u16> = default.as_os_str().encode_wide().collect();
-    file.push(0);
-    // 极端长路径不截断（截断会指到另一个目录），缓冲区跟着放大即可。
-    let capacity = file.len().max(MAX_FILE_UNITS);
-    file.resize(capacity, 0);
-
-    // 过滤器是「显示名\0通配符\0…\0\0」的双 NUL 结尾序列；只提供 PNG，
-    // 但保留「所有文件」方便用户给已有图改名/覆盖。
-    let filter: Vec<u16> = "PNG 图片 (*.png)\0*.png\0所有文件 (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
-    let title: Vec<u16> = "另存为".encode_utf16().chain(std::iter::once(0)).collect();
-    let ext: Vec<u16> = "png\0".encode_utf16().collect();
-    // 显式给 lpstrInitialDir：只把完整路径放进 lpstrFile 时，实际打开的
-    // 目录并不稳定（Explorer 样式可能沿用“用户上次选择的目录”，甚至退回
-    // 文档）；两个字段都填，首次打开才会落在 Quick Save 目录。
-    let initial: Vec<u16> = default
-        .parent()
-        .map(|dir| {
-            dir.as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        // 贴图窗口是 always-on-top（菜单也排除在 find_pin_window 之外）；
-        // 不设 owner 的对话框可能被贴图本身盖住，因此借用本进程的顶层窗口。
-        // OCR 结果窗在独立进程里，同一函数会取到它自己的可见窗口。
-        hwndOwner: find_pin_window().unwrap_or(std::ptr::null_mut()),
-        lpstrFilter: filter.as_ptr(),
-        nFilterIndex: 1,
-        lpstrFile: file.as_mut_ptr(),
-        nMaxFile: file.len() as u32,
-        lpstrTitle: title.as_ptr(),
-        lpstrInitialDir: if initial.is_empty() {
-            std::ptr::null()
-        } else {
-            initial.as_ptr()
-        },
-        // OFN_NOCHANGEDIR：对话框默认会改进程 CWD，后台进程不该被用户的
-        // 浏览操作影响后续相对路径解析。
-        Flags: OFN_EXPLORER
-            | OFN_OVERWRITEPROMPT
-            | OFN_NOCHANGEDIR
-            | OFN_PATHMUSTEXIST
-            | OFN_HIDEREADONLY,
-        lpstrDefExt: ext.as_ptr(),
-        ..Default::default()
-    };
-
-    // 模态阻塞：整个 egui 事件循环停在这里直到用户确认或取消，这正是原生
-    // 模态对话框的语义（贴图窗口在对话框关闭前不再刷新，属于预期行为）。
-    let ok = unsafe { GetSaveFileNameW(&mut ofn) } != 0;
-    if ok {
-        let len = file
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(file.len());
-        if len > 0 {
-            let path = PathBuf::from(String::from_utf16_lossy(&file[..len]));
-            crate::debug_log!("pin: save dialog picked {}", path.display());
-            return SavePathChoice::Picked(path);
-        }
-    }
-
-    // 返回 FALSE 且扩展错误为 0 才是「用户取消」；非 0 表示对话框失败
-    // （内存不足、模板无效等），只有这种失败才让调用方退回 Quick Save。
-    let error = unsafe { CommDlgExtendedError() };
-    if error == 0 {
-        crate::debug_log!("pin: save dialog cancelled");
-        SavePathChoice::Cancelled
-    } else {
-        crate::debug_log!("pin: save dialog failed: CommDlgExtendedError={error}");
-        SavePathChoice::Unavailable
-    }
-}
-
-/// 系统文件对话框的「用户取消」退出码。
-///
-/// zenity 与 kdialog 都用 1 表示取消；其它非零码是运行失败（GTK 初始化失败、
-/// 无 dbus 等），不能静默当成取消，否则「另存为」会变成一个没反应的按钮。
-#[cfg(any(target_os = "linux", test))]
-fn dialog_cancelled(code: Option<i32>) -> bool {
-    code == Some(1)
-}
-
-#[cfg(not(windows))]
-pub(crate) fn choose_save_path(default: &std::path::Path) -> SavePathChoice {
-    #[cfg(target_os = "linux")]
-    {
-        let filename = format!("--filename={}", default.display());
-        match std::process::Command::new("zenity")
-            .args([
-                "--file-selection",
-                "--save",
-                "--confirm-overwrite",
-                &filename,
-            ])
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !text.is_empty() {
-                    return SavePathChoice::Picked(PathBuf::from(text));
-                }
-            }
-            // zenity 存在但用户取消：不要继续尝试 kdialog。
-            Ok(out) if dialog_cancelled(out.status.code()) => return SavePathChoice::Cancelled,
-            // 其它非零退出（GTK 初始化失败、无 dbus 等）是运行失败，不能当成取消：
-            // 继续尝试 kdialog，最后落到 Quick Save 兜底。
-            _ => {}
-        }
-        if let Some(default) = default.to_str() {
-            if let Ok(out) = std::process::Command::new("kdialog")
-                .args(["--getsavefilename", default, "PNG (*.png)"])
-                .output()
-            {
-                if out.status.success() {
-                    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !text.is_empty() {
-                        return SavePathChoice::Picked(PathBuf::from(text));
-                    }
-                }
-                if dialog_cancelled(out.status.code()) {
-                    return SavePathChoice::Cancelled;
-                }
-            }
-        }
-    }
-    let _ = default;
-    SavePathChoice::Unavailable
 }

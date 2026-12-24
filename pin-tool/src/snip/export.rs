@@ -61,6 +61,7 @@ pub(super) fn build(
             .map(RegionShape::encode),
         scroll: false,
         screen_height_px: screen.image.height(),
+        save_path: None,
     })
 }
 

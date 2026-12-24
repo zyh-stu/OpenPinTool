@@ -267,24 +267,17 @@ impl ViewApp {
         spawn_worker(self.image.clone(), tx, self.generation);
     }
 
-    fn copy_text(&mut self) {
-        match crate::clipboard::set_text(&self.text) {
-            Ok(()) => self.set_notice("已复制到剪贴板"),
-            Err(err) => self.error = Some(format!("复制失败：{err:#}")),
-        }
-    }
-
     fn save_text(&mut self) {
         let config = crate::config::load();
         let stamp = crate::capture::timestamp_name();
         let stem = stamp.strip_suffix(".png").unwrap_or(&stamp);
         let name = format!("OCR_{}.txt", stem.trim_start_matches("PinTool_"));
         let default = config.quick_save_dir.join(name);
-        let path = match crate::pin::choose_save_path(&default) {
-            crate::pin::SavePathChoice::Picked(path) => path,
-            crate::pin::SavePathChoice::Cancelled => return,
+        let path = match crate::save_dialog::choose_save_path(&default) {
+            crate::save_dialog::SavePathChoice::Picked(path) => path,
+            crate::save_dialog::SavePathChoice::Cancelled => return,
             // 没有 zenity/kdialog 时不要变成死按钮：落到 Quick Save 目录并说清楚。
-            crate::pin::SavePathChoice::Unavailable => default,
+            crate::save_dialog::SavePathChoice::Unavailable => default,
         };
         match crate::fsutil::write_atomic(&path, self.text.as_bytes()) {
             Ok(()) => self.set_notice(format!("已保存 {}", path.display())),
@@ -296,12 +289,8 @@ impl ViewApp {
         ui.add_space(4.0);
         let can_use_text = !self.text.is_empty();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(can_use_text, egui::Button::new("复制"))
-                .clicked()
-            {
-                self.copy_text();
-            }
+            // 「复制」按钮已移除：识别成功默认自动复制（ocr_auto_copy），
+            // 需要重新复制编辑后的内容时直接选中文本 Ctrl+C，不再占一个按钮。
             if ui
                 .add_enabled(can_use_text, egui::Button::new("另存为"))
                 .clicked()

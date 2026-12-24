@@ -50,7 +50,7 @@
 | 贴图 | 无边框、始终置顶（Wayland 默认走 XWayland）、1:1 像素、滚轮 10%–800% 缩放、右键菜单、关闭恢复 / 销毁 |
 | 剪贴板贴图 | 剪贴板是图片则直接贴，是文字则渲染成图片再贴（`paste --plain "文本"` 可显式指定） |
 | 滚动截图 | 扩展，仅 Windows：选区内手动滚动拼接长图，可继续标注与贴图 |
-| OCR | 扩展：截图 / 贴图调用 OpenAI 兼容视觉接口，默认智谱 `glm-4.6v-flash`，结果可编辑、复制、另存、重新识别 |
+| OCR | 扩展：截图 / 贴图调用 OpenAI 兼容视觉接口，默认智谱 `glm-4.6v-flash`，结果可编辑、另存、重新识别（识别成功默认自动复制） |
 | 剪贴板历史 | 扩展，Linux + Windows：记录 UTF-8 纯文本与位图图片，`Alt+V` 打开面板搜索、预览、写回、删除 |
 | 首选项 | 中文 GUI：输出、目录、热键录制、开机自启、贴图后端、OCR、剪贴板历史 |
 | 命令行 | `snip` / `paste` / `pin` / `capture` / `monitors` / `config` / `preferences` / `ocr` / `history` / `clipboard` / `show-images` / `hide-images` / `toggle-images` / `trigger` / `daemon` |
@@ -166,6 +166,7 @@ pin-tool daemon
 | `Alt` / `Shift` | 放大镜与取色（按 `C` 复制颜色）/ 快捷键提示 |
 | `Enter` / `Ctrl+C` | 完成（Enter 按默认输出；`Ctrl+C` 固定复制到剪贴板） |
 | 贴图热键（默认 `F3`） | 直接贴图（同时复制到剪贴板） |
+| 工具栏「保存」按钮 | 弹出系统保存对话框，默认目录/文件名同 Quick Save；取消会丢弃本次截图；无可用对话框时提示按 `Ctrl+S` |
 | `Ctrl+S` | 保存到 Quick Save 目录或 `--save` 指定路径 |
 | `Ctrl+B`（可改绑） | 快速保存为 PNG，并把 `@` 开头的绝对路径复制为纯文本；保存失败时不改剪贴板 |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | 撤销 / 重做（标注编辑与区域加减共用一条时间线） |
@@ -206,6 +207,7 @@ pin-tool daemon
 默认智谱 [GLM-4.6V-Flash](https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash)（免费）。
 在首选项 → OCR 中配置 API Key、接口地址与模型（默认值、并发排队与重试见 [`DESIGN.md` §4.8](DESIGN.md)）；
 图片只发选区，长边超过 2048px 等比缩小。滚动长图预览不提供 OCR。
+识别成功默认自动复制结果；结果窗提供「另存为 / 重新识别 / 关闭」，编辑后可选中文本按 `Ctrl+C` 复制。
 
 ```bash
 # 其他厂商示例：环境变量覆盖（不落盘）

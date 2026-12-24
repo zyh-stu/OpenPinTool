@@ -115,6 +115,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | `logging.rs` / `notify.rs` | `--debug` 日志落盘与本地时间；Windows Toast / `notify-send` |
 | `snip_control.rs` | Windows 截图进程控制通道：按 pid 命名的本地自动复位事件（raise / pin） |
 | `open_path.rs` | 跨平台打开文件/目录（xdg-open / open / cmd start） |
+| `save_dialog.rs` | 系统「另存为」对话框（Windows `GetSaveFileNameW` / Linux `zenity → kdialog`），区分选中/取消/不可用；贴图、OCR 结果窗与截图保存按钮共用 |
 | `config.rs` / `fsutil.rs` / `clipboard.rs` / `font.rs` | 配置（含带告警加载）、原子写、剪贴板（Linux 写入交给长命持有子进程，避免短命进程退出即丢失）、系统中文字体探测 |
 
 ### 3.3 关键数据流
@@ -253,6 +254,8 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   行2 是 9 色调色板与线宽 `−/+`（文字/马赛克不吃线宽，选中这两个工具时置灰并说明原因）；
   行3 是「重选 / ＋区域 / －区域」│「复制 / 保存 / OCR / 贴图 / 滚动截图」│「关闭」，
   重选单独成组是因为它会清空标注，紧挨复制/保存容易误点。
+  「保存」按钮点击后弹出系统「另存为」对话框（长图预览同样生效）；`Ctrl+S` 仍直接
+  保存到 Quick Save 配置路径。
   行3 右侧六个输出动作是纯图标（tooltip 带快捷键）；左侧「重选 / ＋/－ 区域」保留文字
   但**不加边框**（与图标按钮同一套「平时无底色、悬停出底色」的视觉），否则一行里
   凸起的文字按钮和大片无框图标权重不一致。滚动截图图标是自绘的「竖版长页 + 下箭头」
@@ -467,6 +470,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | --- | --- |
 | 剪贴板 | `arboard` 写入 RGBA；Linux 上剪贴板内容由进程持有，写入时启动 `__clipboard-image` / `__clipboard-text` 子进程代持并应答 X11/Wayland 请求，直到被新内容覆盖；文本在 `DISPLAY` 可用时由 `X11TextOwner`（`x11rb`）自持 X11 CLIPBOARD，声明 `UTF8_STRING` / `text/plain;charset=utf-8` / `text/plain;charset=UTF-8` / `text/plain` / `STRING` / `TEXT`（兼容原生 Wayland 的 Chromium/Edge 只请求 `text/plain`），无 DISPLAY 时才走 arboard Wayland data-control；文本超过 X11 单次属性请求上限时按 `REPLACE`+`APPEND` 分块写入，避免大文本粘贴失败；Windows/macOS 直接写入系统剪贴板 |
 | Quick Save | `~/图片/PinTool/PinTool_时间戳.png`（本地时区） |
+| 另存为（保存按钮） | 弹系统保存对话框，默认目录/文件名为 Quick Save 配置目录 + 默认时间戳文件名（不受 CLI `--save` 影响）；Linux 未写扩展名自动补 `.png`。选到路径后保存并写历史；取消丢弃本次截图（不保存、不写历史）；对话框不可用（缺 zenity/kdialog 或 API 失败）时恢复覆盖层并提示按 `Ctrl+S`。弹出前覆盖层先缩成 1×1 离屏小窗等缩窗命令生效，避免全屏置顶窗口压住对话框 |
 | 快速保存并复制路径 | 截图界面内快捷键（默认 `Ctrl+B`，配置字段 `quick_save_path_hotkey`，首选项可改绑）；先按 Quick Save 保存 PNG，成功后再把保存文件的 `@` 开头绝对路径纯文本写入剪贴板（覆盖原剪贴板，不加引号/换行，如 `@/home/.../PinTool_xxx.png`、`@C:\...\PinTool_xxx.png`）；保存失败时不改剪贴板；Linux 仍由 `__clipboard-text` 子进程代持。手改配置非法、占用界面保留键（`Ctrl+C/S/X/V/Z`、`Ctrl+Shift+Z`、`F3`）或与当前全局截图/贴图热键冲突时，启动回退默认 `Ctrl+B` 并写 stderr/debug 日志 |
 | 贴图 | 写临时原图（`.pinraw`），spawn `__pin`，并**同时复制剪贴板**；长图高于屏幕时初始缩放适配屏高（最低 10%），普通截图 1:1 |
 | 默认动作 | 回车使用配置默认输出；工具栏/快捷键是显式动作，覆盖本次输出 |
@@ -709,7 +713,8 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   隐藏命令时保留文件），并在内存里保留一份原图供「重新识别」使用，不再读盘。
 - **失败诊断**：识别失败时在调用方进程记录阶段、尝试次数、HTTP 状态与错误摘要，
   不记录图片、提示词或密钥；错误文本仍会限制行数后再复制或显示，避免异常长响应拖垮界面。
-- **结果窗**：普通窗口、可编辑多行文本；复制/另存为/重新识别/关闭；默认自动复制
+- **结果窗**：普通窗口、可编辑多行文本；另存为/重新识别/关闭（原「复制」按钮已移除：
+  识别成功默认自动复制，编辑后可选中文本按 `Ctrl+C` 复制）；默认自动复制
   （`ocr_auto_copy`）；「另存为」沿用贴图策略（Linux zenity/kdialog，缺失则落 Quick Save）。
   重新识别会作废旧一代请求：旧线程即使稍后跑完，它的阶段文案与结果也不能写回
   当前窗口；关闭窗口时结果随消息通道丢弃（阻塞中的 HTTP 请求本身无法真正中止）。

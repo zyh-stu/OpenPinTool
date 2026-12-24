@@ -32,6 +32,7 @@ use image::RgbaImage;
 pub(crate) use scroll::StopReason;
 use scroll::Viewport;
 use scroll_worker::{Region, ScreenFrameSource, ScrollEvent, ScrollWorker};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
@@ -39,6 +40,8 @@ use std::sync::{Arc, Mutex};
 pub enum Action {
     Copy,
     Save,
+    /// 工具栏保存按钮：弹出系统「另存为」对话框，把结果保存到用户选定的路径。
+    SaveAs,
     /// 快速保存到 Quick Save 目录，并把保存文件的绝对路径复制到剪贴板。
     SavePath,
     Pin,
@@ -76,6 +79,14 @@ const SCROLL_MIN_SIZE_HINT: &str = "选区至少 16×64 像素";
 /// 再到达，会立刻把长图贴出去，用户看不到预览。结束瞬间之后这段时间内
 /// 收到的 F3 / `request_pin` 一律丢弃，等用户再按一次。
 const SCROLL_PIN_GUARD: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// 点击「保存」按钮后，等几帧让覆盖层缩成 1×1 再弹系统保存对话框。
+///
+/// 视口命令要到本帧 `update` 返回后才由 winit 处理；对话框是同步阻塞调用，
+/// 若在同一帧直接弹框，全屏覆盖层会压在对话框上面（Linux 下还是置顶窗口）。
+/// 保留可见小窗而不是 `Visible(false)`，避免 Windows 上隐藏后 egui 不再出帧，
+/// 对话框不可用时就没法恢复覆盖层与 toast。
+const SAVE_DIALOG_HIDE_FRAMES: u8 = 3;
 
 /// 失败提示（重叠不足/未对齐）在 HUD 上的停留时间。
 const SCROLL_HINT_TTL: std::time::Duration = std::time::Duration::from_millis(2500);
@@ -148,6 +159,8 @@ pub struct Outcome {
     pub scroll: bool,
     /// 初始冻结画面的物理高度；长图贴图据此计算适配屏幕的初始缩放。
     pub screen_height_px: u32,
+    /// 「另存为」对话框选中的路径；仅 `Action::SaveAs` 时由覆盖层写入。
+    pub save_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -222,6 +235,14 @@ impl ScrollState {
             Self::Capturing { .. } => "capturing",
         }
     }
+}
+
+/// 点击「保存」按钮后的短暂等待态：先缩窗再阻塞弹系统保存对话框。
+struct PendingSaveDialog {
+    /// 对话框默认路径（配置的 Quick Save 目录 + 默认时间戳文件名）。
+    default_path: PathBuf,
+    /// 还需等待的帧数，让缩窗命令生效后再弹框。
+    frames: u8,
 }
 
 pub struct SnipApp {
@@ -305,6 +326,8 @@ pub struct SnipApp {
     scroll_pin_guard: Option<std::time::Instant>,
     /// 已提交收尾动作（防止 F3 双通道/按键重复在同一会话里再次导出贴图）。
     finishing: bool,
+    /// 「保存」按钮等待缩窗生效后弹系统保存对话框；`Some` 时本帧只推进流程。
+    pending_save_dialog: Option<PendingSaveDialog>,
     history_areas: Vec<crate::history::ReplayEntry>,
     history_pos: Option<usize>,
     history_loop: bool,
@@ -455,6 +478,7 @@ impl SnipApp {
             request_pin: false,
             scroll_pin_guard: None,
             finishing: false,
+            pending_save_dialog: None,
             history_areas: Vec::new(),
             history_pos: None,
             history_loop: false,
@@ -3444,6 +3468,34 @@ impl SnipApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        // 保存按钮：先缩成 1×1 离屏窗口，等视口命令生效后再弹系统保存对话框。
+        // 不能在这里直接阻塞弹框：视口命令在本帧 update 返回后才处理，届时
+        // 全屏置顶覆盖层仍会盖住对话框。
+        if action == Action::SaveAs {
+            let (iw, ih) = self.screen.image.dimensions();
+            if self
+                .sel
+                .and_then(|selection| selection.pixel_rect(iw as f32, ih as f32))
+                .is_none()
+            {
+                self.set_toast("选区太小或无效，无法导出");
+                self.finishing = false;
+                ctx.request_repaint();
+                return;
+            }
+            let cfg = crate::config::load();
+            // 首次使用时 Quick Save 目录可能还不存在；Windows 的 lpstrInitialDir
+            // 指向不存在的目录会退到“文档”甚至弹框失败。
+            let _ = std::fs::create_dir_all(&cfg.quick_save_dir);
+            let default_path = save_as_default_path(&cfg.quick_save_dir);
+            crate::debug_log!("snip: save as requested default={}", default_path.display());
+            self.pending_save_dialog = Some(PendingSaveDialog {
+                default_path,
+                frames: SAVE_DIALOG_HIDE_FRAMES,
+            });
+            self.shrink_overlay(ctx);
+            return;
+        }
         if self.finish(action, explicit) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -3453,6 +3505,56 @@ impl SnipApp {
         // 用户只能强杀进程（M1）。
         self.finishing = false;
         ctx.request_repaint();
+    }
+
+    /// 推进「保存为」流程：缩窗命令生效后同步弹系统保存对话框并收尾。
+    ///
+    /// - 选中路径：导出当前选区并把路径带进 Outcome，关窗后由 `finish_outcome`
+    ///   写文件与历史；
+    /// - 取消：直接关窗丢弃本次截图（保存按钮是完成动作，不回到标注）；
+    /// - 对话框不可用：恢复覆盖层并提示按 Ctrl+S 走默认目录。
+    fn pump_save_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_save_dialog.as_mut() else {
+            return;
+        };
+        if pending.frames > 0 {
+            pending.frames -= 1;
+            // 留出时间让 winit 处理缩窗命令（OuterPosition/InnerSize）；
+            // 用定时重绘而不是忙等，避免在对话框弹出前空转 CPU。
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            return;
+        }
+        let default_path = pending.default_path.clone();
+        self.pending_save_dialog = None;
+        crate::debug_log!("snip: open save dialog default={}", default_path.display());
+        match crate::save_dialog::choose_save_path(&default_path) {
+            crate::save_dialog::SavePathChoice::Picked(path) => {
+                let path = crate::save_dialog::ensure_png_extension(path);
+                crate::debug_log!("snip: save dialog picked {}", path.display());
+                if self.finish(Action::SaveAs, true) {
+                    if let Some(outcome) = self.outcome.lock().unwrap().as_mut() {
+                        outcome.save_path = Some(path);
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    // 正常情况下前面已校验过选区；极端失败仍恢复覆盖层给出提示。
+                    self.finishing = false;
+                    self.show_overlay(ctx);
+                }
+            }
+            crate::save_dialog::SavePathChoice::Cancelled => {
+                crate::debug_log!("snip: save dialog cancelled, discard screenshot");
+                // 不写 outcome：finish_outcome 取不到结果，既不保存也不写历史。
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            crate::save_dialog::SavePathChoice::Unavailable => {
+                crate::debug_log!("snip: save dialog unavailable, restore overlay");
+                self.finishing = false;
+                self.show_overlay(ctx);
+                self.set_toast("当前平台没有可用的保存对话框，请按 Ctrl+S 保存到默认目录");
+                ctx.request_repaint();
+            }
+        }
     }
 
     /// 光标反馈：边缘显示缩放箭头，按住 Space 显示抓手，其余为十字。
@@ -3506,6 +3608,12 @@ impl eframe::App for SnipApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 保存按钮等待缩窗生效 / 正在弹系统对话框：本帧只推进该流程，
+        // 不处理输入，也不按缩成 1×1 的窗口重算覆盖层几何。
+        if self.pending_save_dialog.is_some() {
+            self.pump_save_dialog(ctx);
+            return;
+        }
         let rect = self.frame_head(ctx);
 
         let pin_flag = crate::runtime::SNIP_PIN.swap(false, std::sync::atomic::Ordering::SeqCst);
@@ -3651,6 +3759,14 @@ fn draft_is_valid(shape: &Shape) -> bool {
             .map(|(x0, y0, x1, y1)| (x1 - x0).abs() > 3.0 && (y1 - y0).abs() > 3.0)
             .unwrap_or(false),
     }
+}
+
+/// 「保存」按钮弹系统保存对话框时的默认路径：配置的 Quick Save 目录 + 默认时间戳文件名。
+///
+/// 与 `Ctrl+S` 的默认文件名保持一致；CLI `--save` 只影响 Ctrl+S/CLI 输出计划，
+/// 不影响这里的默认值。
+fn save_as_default_path(dir: &std::path::Path) -> PathBuf {
+    dir.join(crate::capture::timestamp_name())
 }
 
 /// 本帧是否按下了配置的界面内快捷键。
@@ -3806,6 +3922,42 @@ mod region_state_tests {
         });
 
         assert_ne!(app.mosaic_origin(), first, "锚点变化必须重建纹理");
+    }
+
+    #[test]
+    fn save_as_without_valid_selection_stays_in_overlay() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        // 选区完全落在画面外：保存按钮不能缩窗/弹框，更不能关窗丢标注。
+        app.sel = Some(Selection {
+            x0: 500.0,
+            y0: 500.0,
+            x1: 600.0,
+            y1: 600.0,
+        });
+        app.finishing = false;
+        app.pending_save_dialog = None;
+
+        app.apply_finish(&ctx, Some((Action::SaveAs, true)));
+
+        assert!(app.pending_save_dialog.is_none(), "无效选区不能进入弹框流程");
+        assert!(!app.finishing, "提示后必须解除收尾锁，允许用户重选/取消");
+        assert!(app
+            .toast
+            .as_ref()
+            .map(|(message, _)| message.contains("选区太小或无效"))
+            .unwrap_or(false));
+        assert!(app.outcome.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn save_as_default_path_uses_configured_dir_and_timestamp_name() {
+        let dir = std::path::Path::new("/tmp/quick-save");
+        let path = save_as_default_path(dir);
+        assert_eq!(path.parent(), Some(dir));
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("PinTool_"), "默认文件名应与 Ctrl+S 一致：{name}");
+        assert!(name.ends_with(".png"));
     }
 
     #[test]

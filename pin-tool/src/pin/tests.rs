@@ -257,14 +257,6 @@ mod hole_tests {
     }
 
     #[test]
-    fn save_dialog_only_treats_the_cancel_code_as_cancel() {
-        // L25：其它非零退出是运行失败，要能落到 kdialog/Quick Save 兜底。
-        assert!(dialog_cancelled(Some(1)), "zenity/kdialog 的取消码是 1");
-        assert!(!dialog_cancelled(Some(2)), "运行失败不能被当成取消");
-        assert!(!dialog_cancelled(None), "被信号杀死同样不是取消");
-    }
-
-    #[test]
     fn fill_holes_matches_a_full_alpha_scan() {
         // L26：只遍历洞矩形必须与「整图扫 alpha」逐字节一致。
         let mut img = canvas(6, 5);

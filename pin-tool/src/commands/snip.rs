@@ -419,9 +419,12 @@ fn finish_outcome(
                 );
             }),
             Output::QuickSave => {
-                let path = save
-                    .clone()
-                    .unwrap_or_else(|| cfg.quick_save_dir.join(capture::timestamp_name()));
+                let path = quick_save_target(
+                    outcome.action,
+                    save.as_ref(),
+                    outcome.save_path.as_ref(),
+                    || cfg.quick_save_dir.join(capture::timestamp_name()),
+                );
                 fsutil::save_png(&outcome.image, &path).inspect(|()| {
                     saved_path = Some(path.clone());
                     println!("saved {}", path.display());
@@ -742,6 +745,25 @@ fn preset_for(
     None
 }
 
+/// 「另存为」之外 QuickSave 的落盘路径：优先 CLI `--save`，否则配置目录 + 默认文件名。
+///
+/// 「另存为」按钮只认对话框选中的路径，即使命令行带了 `--save` 也不受影响
+/// （`--save` 是 Ctrl+S / CLI 输出计划的老语义）。
+fn quick_save_target(
+    action: Action,
+    cli_save: Option<&PathBuf>,
+    chosen_save_path: Option<&PathBuf>,
+    default: impl FnOnce() -> PathBuf,
+) -> PathBuf {
+    if action == Action::SaveAs {
+        if let Some(path) = chosen_save_path {
+            return path.clone();
+        }
+        crate::debug_log!("snip: SaveAs 未携带对话框路径，回退默认 Quick Save 路径");
+    }
+    cli_save.cloned().unwrap_or_else(default)
+}
+
 /// 把「本次动作 + 是否显式 + CLI/配置里的输出列表」归约成实际要执行的输出。
 ///
 /// - 显式动作（工具栏按钮 / `Ctrl+C` 等）覆盖 CLI `-o`；
@@ -752,6 +774,8 @@ fn plan_outputs(action: Action, explicit: bool, requested: &[Output]) -> Vec<Out
         match action {
             Action::Copy => vec![Output::Clipboard],
             Action::Save => vec![Output::QuickSave],
+            // 保存按钮：路径由覆盖层弹出的系统对话框决定（见 Outcome::save_path）。
+            Action::SaveAs => vec![Output::QuickSave],
             // 先按 QuickSave 写出 PNG；循环结束后的专用分支再写路径文本，
             // 保证保存失败时不会提前动剪贴板。
             Action::SavePath => vec![Output::QuickSave],
@@ -923,11 +947,42 @@ mod tests {
             vec![Output::Clipboard]
         );
         assert_eq!(plan_outputs(Action::Save, false, &requested), requested);
-        // 快速保存并复制路径的显式动作同样覆盖 CLI -o，先只计划出 QuickSave，
-        // clipboard 文本由收尾分支在保存成功后写入。
+        // 保存按钮的「另存为」和快速保存并复制路径都只计划出 QuickSave，
+        // 前者路径来自对话框，后者在收尾分支补写 clipboard 文本。
+        assert_eq!(
+            plan_outputs(Action::SaveAs, true, &requested),
+            vec![Output::QuickSave]
+        );
         assert_eq!(
             plan_outputs(Action::SavePath, true, &requested),
             vec![Output::QuickSave]
+        );
+    }
+
+    #[test]
+    fn save_as_path_ignores_cli_save_override() {
+        let cli_save = PathBuf::from("/cli/override.png");
+        let chosen = PathBuf::from("/picked/here.png");
+        let default = || PathBuf::from("/config/PinTool_x.png");
+
+        // 另存为只认对话框路径，命令行 --save 不能把它覆盖掉。
+        assert_eq!(
+            quick_save_target(
+                Action::SaveAs,
+                Some(&cli_save),
+                Some(&chosen),
+                default
+            ),
+            chosen
+        );
+        // Ctrl+S 等老路径仍优先 --save，没有时用配置目录默认文件名。
+        assert_eq!(
+            quick_save_target(Action::Save, Some(&cli_save), None, default),
+            cli_save
+        );
+        assert_eq!(
+            quick_save_target(Action::Save, None, None, default),
+            PathBuf::from("/config/PinTool_x.png")
         );
     }
 

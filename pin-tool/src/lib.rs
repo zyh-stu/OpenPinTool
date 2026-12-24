@@ -42,6 +42,8 @@ mod preferences;
 // 渲染后端选择：Windows 上没有 OpenGL 2.0+ 时回退到 wgpu（D3D12/WARP）。
 mod renderer;
 mod runtime;
+// 系统「另存为」对话框：贴图、OCR 结果窗与截图覆盖层共用。
+mod save_dialog;
 mod snip;
 // 无窗口把 egui 帧渲染成 PNG（仅测试）：本机 GDI 截不到覆盖层，靠它目检布局。
 #[cfg(test)]

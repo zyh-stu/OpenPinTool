@@ -208,8 +208,8 @@ fn output_buttons(
     if icon_button(ui, &icons::COPY, false, true, "复制到剪贴板 (Ctrl+C)") {
         actions.finish = Some((Action::Copy, true));
     }
-    if icon_button(ui, &icons::SAVE, false, true, "保存为 PNG (Ctrl+S)") {
-        actions.finish = Some((Action::Save, true));
+    if icon_button(ui, &icons::SAVE, false, true, "另存为…（Ctrl+S 快速保存）") {
+        actions.finish = Some((Action::SaveAs, true));
     }
     if ocr
         && icon_button(

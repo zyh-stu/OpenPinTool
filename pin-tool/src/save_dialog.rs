@@ -461,9 +461,13 @@ async fn dde_choose_save_path_async(
     let conn = Connection::session().await.context("连接会话 D-Bus")?;
 
     for (dest, manager_path) in DDE_SERVICES {
-        let manager = Proxy::new(&conn, dest, manager_path, DDE_MANAGER_IFACE)
-            .await
-            .with_context(|| format!("创建 {dest} manager 代理"))?;
+        let manager = match Proxy::new(&conn, dest, manager_path, DDE_MANAGER_IFACE).await {
+            Ok(manager) => manager,
+            Err(err) => {
+                crate::debug_log!("save dialog: DDE {dest} 创建 manager 代理失败: {err:#}");
+                continue;
+            }
+        };
         let key = dde_dialog_key();
         let path: OwnedObjectPath = match manager.call("createDialog", &(key.as_str(),)).await {
             Ok(path) => path,
@@ -472,9 +476,17 @@ async fn dde_choose_save_path_async(
                 continue;
             }
         };
-        let dialog = Proxy::new(&conn, dest, path.as_str(), DDE_DIALOG_IFACE)
-            .await
-            .with_context(|| format!("创建 {dest} dialog 代理"))?;
+        let dialog = match Proxy::new(&conn, dest, path.as_str(), DDE_DIALOG_IFACE).await {
+            Ok(dialog) => dialog,
+            Err(err) => {
+                crate::debug_log!("save dialog: DDE {dest} 创建 dialog 代理失败: {err:#}");
+                // createDialog 已成功创建对象：即使代理构造失败也必须销毁。
+                let _ = manager
+                    .call_method("destroyDialog", &(path.clone(),))
+                    .await;
+                continue;
+            }
+        };
         let attempt = dde_run_dialog(&dialog, &directory, &default_text).await;
         // 无论成功、取消还是中途失败，都要销毁 dde-desktop 里的对象，
         // 否则对话框对象会一直挂在进程里。

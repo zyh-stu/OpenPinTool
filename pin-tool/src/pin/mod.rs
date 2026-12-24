@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::pin::spec::PinSpec;
 use crate::pin::state::ClosedPin;
-use crate::save_dialog::{SaveDialog, SavePathChoice};
+use crate::save_dialog::{ensure_png_extension, SaveDialog, SavePathChoice};
 
 use menu::{
     menu_viewport_ui, menu_work_area, place_menu, MenuAction, MenuHandle, MenuShared,
@@ -908,6 +908,7 @@ impl PinApp {
         self.pending_save = None;
         match choice {
             SavePathChoice::Picked(path) => {
+                let path = ensure_png_extension(path);
                 crate::debug_log!("pin: save dialog picked {}", path.display());
                 self.save_to(&path);
             }

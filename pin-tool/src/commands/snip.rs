@@ -362,7 +362,7 @@ fn finish_outcome(
     cfg: &config::Config,
     save: Option<PathBuf>,
     outputs: &[Output],
-    outcome: snip::Outcome,
+    mut outcome: snip::Outcome,
 ) -> Result<()> {
     if outcome.action == Action::Cancel {
         return Ok(());
@@ -376,6 +376,29 @@ fn finish_outcome(
             || record_history(cfg, &outcome),
             || crate::ocr::spawn_viewer(&outcome.image),
         );
+    }
+
+    // 工具栏「保存」按钮：覆盖层已先关闭，这里才弹系统保存对话框。
+    // 选中路径后按 SaveAs 保存并写历史；取消则放弃本次截图（不保存、不写历史）；
+    // 没有可用对话框时按 Ctrl+S 的默认逻辑落盘（保留 CLI --save/配置路径语义）。
+    if outcome.action == Action::SaveAs && outcome.save_path.is_none() {
+        let _ = std::fs::create_dir_all(&cfg.quick_save_dir);
+        let default = crate::save_dialog::default_path(&cfg.quick_save_dir);
+        crate::debug_log!("snip: open save dialog default={}", default.display());
+        match crate::save_dialog::choose_save_path(&default) {
+            crate::save_dialog::SavePathChoice::Picked(path) => {
+                let path = crate::save_dialog::ensure_png_extension(path);
+                crate::debug_log!("snip: save dialog picked {}", path.display());
+                outcome.save_path = Some(path);
+            }
+            crate::save_dialog::SavePathChoice::Cancelled => {
+                crate::debug_log!("snip: save dialog cancelled, discard screenshot");
+                return Ok(());
+            }
+            crate::save_dialog::SavePathChoice::Unavailable => {
+                crate::debug_log!("snip: save dialog unavailable, fallback to Quick Save");
+            }
+        }
     }
 
     // 工具栏按钮或快捷键是本次截图的显式选择，不能被 CLI `-o` 列表覆盖。
@@ -745,10 +768,10 @@ fn preset_for(
     None
 }
 
-/// 「另存为」之外 QuickSave 的落盘路径：优先 CLI `--save`，否则配置目录 + 默认文件名。
+/// QuickSave 的落盘路径：优先 CLI `--save`，否则配置目录 + 默认文件名。
 ///
-/// 「另存为」按钮只认对话框选中的路径，即使命令行带了 `--save` 也不受影响
-/// （`--save` 是 Ctrl+S / CLI 输出计划的老语义）。
+/// 「另存为」按钮选中路径时只认对话框路径（命令行 `--save` 不能覆盖）；
+/// 对话框不可用、`save_path` 为空时按 Ctrl+S 默认语义回退 CLI `--save`/配置路径。
 fn quick_save_target(
     action: Action,
     cli_save: Option<&PathBuf>,
@@ -759,7 +782,7 @@ fn quick_save_target(
         if let Some(path) = chosen_save_path {
             return path.clone();
         }
-        crate::debug_log!("snip: SaveAs 未携带对话框路径，回退默认 Quick Save 路径");
+        crate::debug_log!("snip: SaveAs 无对话框路径，回退 Quick Save（同 Ctrl+S）");
     }
     cli_save.cloned().unwrap_or_else(default)
 }

@@ -115,7 +115,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | `logging.rs` / `notify.rs` | `--debug` 日志落盘与本地时间；Windows Toast / `notify-send` |
 | `snip_control.rs` | Windows 截图进程控制通道：按 pid 命名的本地自动复位事件（raise / pin） |
 | `open_path.rs` | 跨平台打开文件/目录（xdg-open / open / cmd start） |
-| `save_dialog.rs` | 系统「另存为」对话框（Windows `GetSaveFileNameW`；Linux `zenity → kdialog → DDE` 原生文件对话框），区分选中/取消/不可用；Linux 在后台线程运行、界面非阻塞轮询；贴图、OCR 结果窗与截图保存按钮共用 |
+| `save_dialog.rs` | 系统「另存为」对话框（Windows `GetSaveFileNameW`；Linux `zenity → kdialog → DDE` 原生文件对话框），区分选中/取消/不可用；贴图、OCR 结果窗在后台线程运行、界面非阻塞轮询；截图保存按钮先关覆盖层，再在无窗口收尾阶段同步等待对话框 |
 | `config.rs` / `fsutil.rs` / `clipboard.rs` / `font.rs` | 配置（含带告警加载）、原子写、剪贴板（Linux 写入交给长命持有子进程，避免短命进程退出即丢失）、系统中文字体探测 |
 
 ### 3.3 关键数据流
@@ -470,7 +470,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | --- | --- |
 | 剪贴板 | `arboard` 写入 RGBA；Linux 上剪贴板内容由进程持有，写入时启动 `__clipboard-image` / `__clipboard-text` 子进程代持并应答 X11/Wayland 请求，直到被新内容覆盖；文本在 `DISPLAY` 可用时由 `X11TextOwner`（`x11rb`）自持 X11 CLIPBOARD，声明 `UTF8_STRING` / `text/plain;charset=utf-8` / `text/plain;charset=UTF-8` / `text/plain` / `STRING` / `TEXT`（兼容原生 Wayland 的 Chromium/Edge 只请求 `text/plain`），无 DISPLAY 时才走 arboard Wayland data-control；文本超过 X11 单次属性请求上限时按 `REPLACE`+`APPEND` 分块写入，避免大文本粘贴失败；Windows/macOS 直接写入系统剪贴板 |
 | Quick Save | `~/图片/PinTool/PinTool_时间戳.png`（本地时区） |
-| 另存为（保存按钮） | 弹系统保存对话框，默认目录/文件名为 Quick Save 配置目录 + 默认时间戳文件名（不受 CLI `--save` 影响）；Linux 未写扩展名自动补 `.png`。选到路径后保存并写历史；取消丢弃本次截图（不保存、不写历史）；对话框不可用（缺 zenity/kdialog/DDE 或 API 失败）时恢复覆盖层并提示按 `Ctrl+S`。对话框在后台线程运行（Linux），覆盖层隐藏后非阻塞轮询结果，避免阻塞 UI 线程；Wayland 直接 `Visible(false)` 隐藏覆盖层避免 GNOME 失全屏缩放动画，Windows/X11 仍用离屏 1×1 可见保活窗（详见 `docs/pitfalls.md` §11.62）。UOS/Deepin 走 DDE D-Bus `com.deepin.filemanager.filedialog`（X11 服务兜底）系统对话框（§11.63） |
+| 另存为（保存按钮） | 点击后立即关闭覆盖层（`ViewportCommand::Close`），无窗口的收尾进程再弹系统保存对话框，默认目录/文件名为 Quick Save 配置目录 + 默认时间戳文件名（不受 CLI `--save` 影响）；Linux 未写扩展名自动补 `.png`。选到路径后保存并写历史；取消丢弃本次截图（不保存、不写历史）；对话框不可用（缺 zenity/kdialog/DDE 或 API 失败）时直接按 Ctrl+S 的 Quick Save 默认逻辑落盘（保留 CLI `--save` 语义，不恢复覆盖层）。不在 Wayland 上隐藏/缩覆盖层（winit `Visible(false)` 无效、失全屏动画与黑屏，见 `docs/pitfalls.md` §11.62）。UOS/Deepin 走 DDE D-Bus `com.deepin.filemanager.filedialog`（X11 服务兜底）系统对话框（§11.63） |
 | 快速保存并复制路径 | 截图界面内快捷键（默认 `Ctrl+B`，配置字段 `quick_save_path_hotkey`，首选项可改绑）；先按 Quick Save 保存 PNG，成功后再把保存文件的 `@` 开头绝对路径纯文本写入剪贴板（覆盖原剪贴板，不加引号/换行，如 `@/home/.../PinTool_xxx.png`、`@C:\...\PinTool_xxx.png`）；保存失败时不改剪贴板；Linux 仍由 `__clipboard-text` 子进程代持。手改配置非法、占用界面保留键（`Ctrl+C/S/X/V/Z`、`Ctrl+Shift+Z`、`F3`）或与当前全局截图/贴图热键冲突时，启动回退默认 `Ctrl+B` 并写 stderr/debug 日志 |
 | 贴图 | 写临时原图（`.pinraw`），spawn `__pin`，并**同时复制剪贴板**；长图高于屏幕时初始缩放适配屏高（最低 10%），普通截图 1:1 |
 | 默认动作 | 回车使用配置默认输出；工具栏/快捷键是显式动作，覆盖本次输出 |
@@ -715,7 +715,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   不记录图片、提示词或密钥；错误文本仍会限制行数后再复制或显示，避免异常长响应拖垮界面。
 - **结果窗**：普通窗口、可编辑多行文本；另存为/重新识别/关闭（原「复制」按钮已移除：
   识别成功默认自动复制，编辑后可选中文本按 `Ctrl+C` 复制）；默认自动复制
-  （`ocr_auto_copy`）；「另存为」沿用贴图策略（Linux zenity/kdialog/UOS DDE，缺失则落 Quick Save；对话框异步运行不阻塞结果窗）。
+  （`ocr_auto_copy`）；「另存为」沿用贴图策略（Linux zenity/kdialog/UOS DDE，缺失则落 Quick Save；对话框在后台线程运行，结果窗保持响应）。
   重新识别会作废旧一代请求：旧线程即使稍后跑完，它的阶段文案与结果也不能写回
   当前窗口；关闭窗口时结果随消息通道丢弃（阻塞中的 HTTP 请求本身无法真正中止）。
 - **配置**：`ocr_api_key`、`ocr_base_url`、`ocr_model`、`ocr_auto_copy`（默认智谱）。
@@ -798,7 +798,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | 原生 Wayland 无法客户端定位窗口 | 贴图默认 XWayland；截图覆盖层使用全屏 surface，按实际尺寸推导坐标 |
 | GNOME 禁止无父窗口的静默截图 | 自建 1×1 `xdg_toplevel` 并导出 xdg-foreign 句柄 |
 | 常驻守护进程的热键/托盘 | Linux 与 Windows 已实现；macOS 仍可用 CLI。Windows 用 `tray-icon` + `RegisterHotKey`，命令通道为本地命名事件（每动作一个 auto-reset event，固定等待线程接收）；宿主线程用 `MsgWaitForMultipleObjectsEx` 等消息，空闲只保留 1 s 配置轮询 |
-| UOS 20 没有 zenity/kdialog/xdg-desktop-portal | 使用 DDE 自带的 D-Bus 文件对话框 `com.deepin.filemanager.filedialog`（不可用时退回 X11 专用 `filedialog_x11`），消息与心跳见 `docs/pitfalls.md` §11.63；Ubuntu GNOME 保持 zenity → kdialog 优先 |
+| UOS 20 没有 zenity/kdialog/xdg-desktop-portal | 使用 DDE 自带的 D-Bus 文件对话框 `com.deepin.filemanager.filedialog`（不可用时退回 X11 专用 `filedialog_x11`），消息与心跳见 `docs/pitfalls.md` §11.63；Ubuntu GNOME 保持 zenity → kdialog 优先；截图保存按钮先关覆盖层再在无窗口收尾阶段弹框，贴图/OCR 在后台线程弹框 |
 | 全局热键可改绑，但 Wayland 最终键位由 portal/合成器决定 | 应用侧只提交 preferred trigger；界面显示 `hotkeys.json` 的 `actual`，不一致时引导去系统快捷键设置，不修改系统设置；「打开系统快捷键设置」按桌面分派：GNOME → `gnome-control-center keyboard`，KDE → `systemsettings kcm_keys`，其它桌面只显示提示 |
 | 荧光笔透明度 | 固定 31%，暂未提供独立的透明度设置 |
 | Windows 隐藏窗口后 egui 不再稳定重绘 | 滚动会话把覆盖层缩成 1×1 可见窗口（移到屏幕外）维持事件循环 |

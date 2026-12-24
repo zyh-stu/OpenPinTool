@@ -38,9 +38,9 @@ Linux
    Enter                  按「默认输出」完成（初始设置为复制到剪贴板）
    Ctrl+C                 复制选区到剪贴板
    Ctrl+S                 保存为 PNG 到 Quick Save 目录（命令行可用 --save 指定文件）
-   工具栏「保存」按钮     弹出系统保存对话框（Linux 用 zenity/kdialog，UOS 20 用系统 DDE 文件对话框），
+   工具栏「保存」按钮     关闭覆盖层并弹出系统保存对话框（Linux 用 zenity/kdialog，UOS 20 用系统 DDE 文件对话框），
                           默认目录与文件名同 Ctrl+S（Linux 未写扩展名自动补 .png）；点取消会放弃本次截图；
-                          没有可用保存对话框时留在界面，提示按 Ctrl+S 保存到默认目录
+                          没有可用保存对话框时按 Ctrl+S 的默认方式直接保存
    Ctrl+B                 快速保存 PNG，并把该文件的 @ 开头绝对路径纯文本复制到剪贴板
    F3（默认贴图热键）     复制并贴到屏幕
    Ctrl+Z / Ctrl+Shift+Z  撤销 / 重做

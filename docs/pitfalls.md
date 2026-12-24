@@ -1182,21 +1182,25 @@
   验证要连续执行至少 4 次显示/隐藏，并确认日志出现成对的 `clipboard-panel: show` /
   `clipboard-panel: hide`，不能只验证第一次打开或单次进程启动。
 
-### 11.62 GNOME Wayland 另存为：同步等待外部对话框会让覆盖层卡在失全屏动画并「未响应」
+### 11.62 GNOME Wayland 另存为：同步等待会冻结覆盖层；`Visible(false)` 在 winit Wayland 是空操作
 
-- **现象**（2026-12-24，Ubuntu GNOME Wayland）：截图后点工具栏「保存」，全屏覆盖层一直
+- **现象 1**（2026-12-24，Ubuntu GNOME Wayland）：截图后点工具栏「保存」，全屏覆盖层一直
   显示缩放动画，过一会 GNOME 把 pin-tool 标成「未响应」，而 zenity 的 GTK 文件对话框
   已经正常弹出。
-- **根因**：`shrink_overlay` 在 Wayland 先 `Fullscreen(false)` 再 `InnerSize(1×1)`，会触发
-  GNOME 的失全屏缩放动画；随后 `pump_save_dialog` 在 UI 线程同步调用
-  `choose_save_path()`（`Command::output()` 等 zenity 退出），winit 事件循环被阻塞，
-  无法继续处理 configure/重绘，动画停不下来，超过看门狗时间就被标记未响应。
-- **规则**：外部保存对话框不能在组件 UI 线程同步等待：Linux 在后台线程运行对话框，
-  `update()` 只 `try_recv` 并用 `request_repaint_after` 唤醒。Wayland 覆盖层在弹对话框前
-  直接 `Visible(false)`，不要走 `Fullscreen(false)+InnerSize(1)`；隐藏窗口仍能收到 eframe
-  定时重绘（2026-12-24 Ubuntu 实测 1.5s 内 46 帧）。Windows 才需要保留 1×1 可见保活窗；
-  X11 沿用离屏 1×1。验收时观察覆盖层应立即消失、不出现缩放动画，对话框打开期间
-  GNOME 不出现「未响应」。
+- **根因 1**：`shrink_overlay` 在 Wayland 先 `Fullscreen(false)` 再 `InnerSize(1×1)`，会触发
+  GNOME 的失全屏缩放动画；随后在 UI 线程同步等待 zenity（`Command::output()`），winit
+  事件循环被阻塞，无法处理 configure/重绘，动画停不下来，超过看门狗时间就未响应。
+- **现象 2**：改成 Wayland `ViewportCommand::Visible(false)` 并让 `update()` 提前返回后，
+  用户看到点击保存先整屏黑一下再出现文件选择框。
+- **根因 2**：winit 0.30 的 Wayland后端 `set_visible` 是空操作（源码注释 “Not possible on
+  Wayland”）。覆盖层仍是映射着的全屏不透明窗口，`update()` 提前返回后 eframe 只清屏成
+  透明黑，合成后就是整屏黑色，直到对话框/进程关闭。
+- **规则**：截图「保存」按钮不要试图隐藏/缩放 Wayland 覆盖层：点击后立刻构建 Outcome 并
+  `ViewportCommand::Close` 关掉覆盖层，等 `run_native` 返回、进程已无窗口时再在收尾阶段
+  弹系统保存对话框（`save_dialog::choose_save_path`）。选中路径则保存并写历史；取消丢弃；
+  对话框不可用直接走 Ctrl+S 的 Quick Save 默认保存逻辑，不再恢复覆盖层/toast。
+  带可见窗口的贴图/OCR「另存为」仍必须在后台线程运行对话框、`update()` 非阻塞轮询
+  （不能同步等待）。验收时覆盖层应立刻消失，无黑屏、无缩放动画、无未响应。
 
 ### 11.63 UOS 20 的文件对话框在 DDE D-Bus 服务里，createDialog 的 key 必须是合法对象路径段
 

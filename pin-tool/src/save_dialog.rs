@@ -2,12 +2,13 @@
 //!
 //! Windows 走原生 `GetSaveFileNameW`；Linux 走 `zenity` → `kdialog` → DDE
 //! （UOS/Deepin 系统文件对话框 D-Bus 服务）；三者都区分「用户取消」与
-//! 「对话框不可用」，调用方据此决定是放弃还是兜底/提示
+//! 「对话框不可用」，调用方据此决定是放弃还是直接按 Quick Save 落盘
 //! （见 `docs/pitfalls.md` §11.15、§11.62、§11.63）。
 //!
 //! Linux 的对话框在后台线程运行，界面通过 [`SaveDialog::poll`] 非阻塞轮询：
 //! 外部对话框可能被用户打开几十秒，同步等待会冻结 winit 事件循环，GNOME
-//! 会把窗口标记为「未响应」。
+//! 会把窗口标记为「未响应」。截图保存按钮的覆盖层先关闭，再在无窗口的
+//! 收尾阶段用 [`choose_save_path`] 等待对话框，不再需要在 UI 线程弹框。
 
 use std::path::{Path, PathBuf};
 
@@ -79,8 +80,31 @@ impl SaveDialog {
             // 沿用同步调用，owner HWND 与焦点行为不变。
             self.pending_default
                 .take()
-                .map(|default| choose_save_path(&default))
+                .map(|default| choose_save_path_native(&default))
         }
+    }
+}
+
+/// 「另存为」对话框的默认路径：配置的 Quick Save 目录 + 默认时间戳文件名。
+///
+/// 与 `Ctrl+S` 的默认文件名保持一致；CLI `--save` 只影响 Ctrl+S/CLI 输出计划，
+/// 不影响这里的默认值。
+pub(crate) fn default_path(dir: &Path) -> PathBuf {
+    dir.join(crate::capture::timestamp_name())
+}
+
+/// 等待保存对话框结果（同步，仅用于没有界面事件循环的收尾阶段）。
+///
+/// 截图保存按钮先关闭覆盖层，再在 `finish_outcome` 里调用这里；此时进程
+/// 已没有窗口，阻塞不会触发「未响应」。带界面的贴图/OCR 仍用
+/// [`SaveDialog::start`] + [`SaveDialog::poll`] 在 `update` 里非阻塞轮询。
+pub(crate) fn choose_save_path(default: &Path) -> SavePathChoice {
+    let mut dialog = SaveDialog::start(default);
+    loop {
+        if let Some(choice) = dialog.poll() {
+            return choice;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -108,7 +132,7 @@ pub(crate) fn ensure_png_extension(path: PathBuf) -> PathBuf {
 /// 退回 Quick Save 写一份；只有对话框本身不可用（平台缺失 / API 失败）才
 /// 值得兜底。
 #[cfg(windows)]
-fn choose_save_path(default: &Path) -> SavePathChoice {
+fn choose_save_path_native(default: &Path) -> SavePathChoice {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Controls::Dialogs::{
         CommDlgExtendedError, GetSaveFileNameW, OFN_EXPLORER, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
@@ -149,7 +173,8 @@ fn choose_save_path(default: &Path) -> SavePathChoice {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         // 贴图窗口是 always-on-top（菜单也排除在 find_pin_window 之外）；
         // 不设 owner 的对话框可能被贴图本身盖住，因此借用本进程的顶层窗口。
-        // OCR 结果窗与截图覆盖层（弹框前已缩成 1×1）同理取到自己的可见窗口。
+        // OCR 结果窗同理取到自己的可见窗口；截图保存按钮此时覆盖层已关闭，
+        // hwndOwner 为 null（无 owner 的模态对话框同样可用）。
         hwndOwner: crate::pin::find_pin_window().unwrap_or(std::ptr::null_mut()),
         lpstrFilter: filter.as_ptr(),
         nFilterIndex: 1,
@@ -200,7 +225,7 @@ fn choose_save_path(default: &Path) -> SavePathChoice {
 }
 
 #[cfg(all(not(windows), not(target_os = "linux")))]
-fn choose_save_path(_default: &Path) -> SavePathChoice {
+fn choose_save_path_native(_default: &Path) -> SavePathChoice {
     crate::debug_log!("save dialog: unavailable");
     SavePathChoice::Unavailable
 }
@@ -586,6 +611,16 @@ mod tests {
             dde_choice_from_finished(1, vec![String::new()]),
             SavePathChoice::Cancelled
         ));
+    }
+
+    #[test]
+    fn default_save_path_uses_configured_dir_and_timestamp_name() {
+        let dir = Path::new("/tmp/quick-save");
+        let path = default_path(dir);
+        assert_eq!(path.parent(), Some(dir));
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("PinTool_"), "默认文件名应与 Ctrl+S 一致：{name}");
+        assert!(name.ends_with(".png"));
     }
 
     #[cfg(target_os = "linux")]

@@ -93,12 +93,41 @@ pub(crate) fn default_path(dir: &Path) -> PathBuf {
     dir.join(crate::capture::timestamp_name())
 }
 
+/// 清理 winit 事件循环退出后残留在线程消息队列里的消息。
+///
+/// Windows 上 eframe `run_native` 返回后，线程队列里可能还留着事件循环
+/// 的唤醒/绘制消息；此时直接调用 `GetSaveFileNameW` 会让公共对话框初始化
+/// 失败（`CommDlgExtendedError=2`）或崩溃。先派发/丢弃残留消息再弹框。
+#[cfg(windows)]
+fn drain_pending_thread_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT,
+    };
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        // 有上限：若某消息反复投递，不能把收尾流程挂死在这里。
+        for _ in 0..1024 {
+            if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 {
+                break;
+            }
+            if msg.message != WM_QUIT {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
 /// 等待保存对话框结果（同步，仅用于没有界面事件循环的收尾阶段）。
 ///
 /// 截图保存按钮先关闭覆盖层，再在 `finish_outcome` 里调用这里；此时进程
 /// 已没有窗口，阻塞不会触发「未响应」。带界面的贴图/OCR 仍用
 /// [`SaveDialog::start`] + [`SaveDialog::poll`] 在 `update` 里非阻塞轮询。
 pub(crate) fn choose_save_path(default: &Path) -> SavePathChoice {
+    // Windows 必须在事件循环退出后的线程上先清掉残留消息（见函数注释）；
+    // 贴图/OCR 的 `SaveDialog::poll` 仍在活着的窗口循环里调用，不经过这里。
+    #[cfg(windows)]
+    drain_pending_thread_messages();
     let mut dialog = SaveDialog::start(default);
     loop {
         if let Some(choice) = dialog.poll() {

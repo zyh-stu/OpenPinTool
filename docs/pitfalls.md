@@ -1222,3 +1222,17 @@
 - **已观察验证**（2026-12-24）：用转发到 UOS 的会话总线跑 DDE 等待逻辑，`show()` 后由另一连接
   调 `accept()`，收到 `finished(1)`、`selectedFiles()` 返回默认路径，随后 `destroyDialog` 清空
   `dialogs()`；真实鼠标点击/取消/保存落盘仍按 `docs/linux-verification.md` 手动验收。
+
+### 11.64 Windows：eframe 退出后直接 `GetSaveFileNameW` 会初始化失败或崩溃
+
+- **现象**（2026-12-24，Win11/Win10 虚拟机，截图保存按钮先关闭覆盖层再弹框）：Win11
+  日志 `save dialog: failed: CommDlgExtendedError=2`，随后按「对话框不可用」回退 Quick
+  Save；Win10 子进程在 `GetSaveFileNameW` 处直接退出，退出码 `3221226505`（0xC0000409）。
+- **根因**：eframe/winit 的 `run_native` 返回后，线程消息队列里还残留事件循环退出时的
+  唤醒/绘制消息（实测 8 秒内可观察到 `0xc188`、`0xc186`、`0xf` 三条）。此时直接调用
+  公共保存对话框，`DialogBox` 的内部消息循环被这些残留消息干扰，导致初始化失败或崩溃。
+- **规则**：在无窗口收尾阶段调用 `GetSaveFileNameW` 前，先用 `PeekMessageW(...,
+  PM_REMOVE)` 排空当前线程消息（`WM_QUIT` 直接丢弃，其余 `TranslateMessage` +
+  `DispatchMessageW`，设上限防死循环）；贴图/OCR 在仍活着的事件循环里调用对话框，
+  不走这条排空路径。验证方式：Windows 上点击截图保存按钮应出现系统「另存为」对话框，
+  Win10 进程不崩溃；调试日志不应出现 `CommDlgExtendedError=2`。

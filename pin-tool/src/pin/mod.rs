@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::pin::spec::PinSpec;
 use crate::pin::state::ClosedPin;
-use crate::save_dialog::{choose_save_path, SavePathChoice};
+use crate::save_dialog::{SaveDialog, SavePathChoice};
 
 use menu::{
     menu_viewport_ui, menu_work_area, place_menu, MenuAction, MenuHandle, MenuShared,
@@ -561,6 +561,12 @@ type HoleOutlineCache = Option<((Rect, usize), Vec<egui::Shape>)>;
 #[cfg(target_os = "linux")]
 type X11HoleCache = Option<((i32, i32, u32), Vec<[i32; 4]>)>;
 
+/// 贴图右键「另存为」打开中的对话框：后台线程跑外部对话框，UI 每帧轮询。
+struct PendingPinSave {
+    dialog: SaveDialog,
+    default: std::path::PathBuf,
+}
+
 struct PinApp {
     img: RgbaImage,
     texture: egui::TextureHandle,
@@ -601,6 +607,8 @@ struct PinApp {
     menu_autopen_done: bool,
     /// 上次 OCR 结果窗的启动时刻：误双击/连点菜单时避免开两个结果窗。
     last_ocr_spawn: Option<std::time::Instant>,
+    /// 右键「另存为」的异步保存对话框；打开期间忽略重复触发。
+    pending_save: Option<PendingPinSave>,
     /// 菜单打开后主窗口连续失焦的帧数（点击外部关闭的兜底，见 `poll_menu`）。
     menu_blur_frames: u32,
     /// 主键按下后是否还在等待“确实拖拽”的位移阈值（避免单击就进系统移动循环）。
@@ -713,6 +721,7 @@ impl PinApp {
             menu_raise_attempts: 0,
             menu_autopen_done: false,
             last_ocr_spawn: None,
+            pending_save: None,
             menu_blur_frames: 0,
             drag_armed: false,
             drag_distance: 0.0,
@@ -869,12 +878,43 @@ impl PinApp {
     }
 
     fn save_as(&mut self) {
+        // 对话框已打开时忽略重复触发，避免连点菜单堆出多个系统对话框。
+        if self.pending_save.is_some() {
+            return;
+        }
         let cfg = crate::config::load();
         let default = cfg.quick_save_dir.join(crate::capture::timestamp_name());
-        let path = match choose_save_path(&default) {
-            SavePathChoice::Picked(path) => path,
-            SavePathChoice::Cancelled => return,
-            // 没有可用的系统文件对话框（Linux 缺 zenity/kdialog，或 Windows
+        let _ = std::fs::create_dir_all(&cfg.quick_save_dir);
+        crate::debug_log!("pin: save as requested default={}", default.display());
+        self.pending_save = Some(PendingPinSave {
+            dialog: SaveDialog::start(&default),
+            default,
+        });
+    }
+
+    /// 轮询右键「另存为」的异步结果；对话框打开期间贴图窗口保持响应。
+    fn poll_save_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_save.as_mut() else {
+            return;
+        };
+        let choice = match pending.dialog.poll() {
+            Some(choice) => choice,
+            None => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                return;
+            }
+        };
+        let default = pending.default.clone();
+        self.pending_save = None;
+        match choice {
+            SavePathChoice::Picked(path) => {
+                crate::debug_log!("pin: save dialog picked {}", path.display());
+                self.save_to(&path);
+            }
+            SavePathChoice::Cancelled => {
+                crate::debug_log!("pin: save dialog cancelled");
+            }
+            // 没有可用的系统文件对话框（Linux 缺 zenity/kdialog/DDE，或 Windows
             // 的 GetSaveFileNameW 返回失败）时不要让“另存为”变成死按钮：
             // 退回到 Quick Save 默认路径，保存成功后必须明确告诉用户文件到底
             // 写到了哪里——否则用户以为自己在对话框里选了位置（PIN-3）。
@@ -887,10 +927,9 @@ impl PinApp {
                         default.display()
                     ));
                 }
-                return;
             }
-        };
-        self.save_to(&path);
+        }
+        ctx.request_repaint();
     }
 
     /// 快速保存（Ctrl+S 与“另存为”退路共用）。
@@ -1473,6 +1512,7 @@ impl eframe::App for PinApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        self.poll_save_dialog(ctx);
 
         // 系统发起的关闭（Alt+F4 / 任务栏「关闭窗口」）不走 Esc 那条键盘路径：
         // 先取消系统关闭，再按 Esc 的同一语义收尾（Shift = 销毁）。否则

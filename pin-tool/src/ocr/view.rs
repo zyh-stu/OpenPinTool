@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ocr::{self, Error, Outcome, Stage};
+use crate::save_dialog::{SaveDialog, SavePathChoice};
 
 const WINDOW_TITLE: &str = "OCR 识别结果";
 const DEFAULT_SIZE: [f32; 2] = [560.0, 420.0];
@@ -139,6 +140,16 @@ fn is_stale(current: u64, incoming: u64) -> bool {
     current != incoming
 }
 
+/// OCR「另存为」打开中的对话框与点击时的文本快照。
+///
+/// 对话框改为异步后，打开期间用户仍可继续编辑文本框；保存内容必须固定为
+/// 点击按钮那一刻的文本，不能出现“保存后文本又变了一半”的错位。
+struct PendingTextSave {
+    dialog: SaveDialog,
+    default: PathBuf,
+    text: String,
+}
+
 struct ViewApp {
     image: Arc<RgbaImage>,
     rx: Receiver<Msg>,
@@ -152,6 +163,8 @@ struct ViewApp {
     text: String,
     error: Option<String>,
     notice: Option<(String, Instant)>,
+    /// 「另存为」对话框打开期间为 Some；打开期间按钮置灰防重复触发。
+    pending_save: Option<PendingTextSave>,
 }
 
 impl ViewApp {
@@ -177,6 +190,7 @@ impl ViewApp {
             text: String::new(),
             error: None,
             notice: None,
+            pending_save: None,
         }
     }
 
@@ -268,21 +282,53 @@ impl ViewApp {
     }
 
     fn save_text(&mut self) {
+        if self.pending_save.is_some() {
+            return;
+        }
         let config = crate::config::load();
         let stamp = crate::capture::timestamp_name();
         let stem = stamp.strip_suffix(".png").unwrap_or(&stamp);
         let name = format!("OCR_{}.txt", stem.trim_start_matches("PinTool_"));
         let default = config.quick_save_dir.join(name);
-        let path = match crate::save_dialog::choose_save_path(&default) {
-            crate::save_dialog::SavePathChoice::Picked(path) => path,
-            crate::save_dialog::SavePathChoice::Cancelled => return,
-            // 没有 zenity/kdialog 时不要变成死按钮：落到 Quick Save 目录并说清楚。
-            crate::save_dialog::SavePathChoice::Unavailable => default,
+        let _ = std::fs::create_dir_all(&config.quick_save_dir);
+        crate::debug_log!("ocr: save as requested default={}", default.display());
+        self.pending_save = Some(PendingTextSave {
+            dialog: SaveDialog::start(&default),
+            default,
+            text: self.text.clone(),
+        });
+    }
+
+    /// 轮询异步保存对话框；结果到了再写文件并显示提示。
+    fn poll_save(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_save.as_mut() else {
+            return;
         };
-        match crate::fsutil::write_atomic(&path, self.text.as_bytes()) {
+        let choice = match pending.dialog.poll() {
+            Some(choice) => choice,
+            None => {
+                ctx.request_repaint_after(Duration::from_millis(30));
+                return;
+            }
+        };
+        let pending = self.pending_save.take().unwrap();
+        let path = match choice {
+            SavePathChoice::Picked(path) => path,
+            SavePathChoice::Cancelled => {
+                crate::debug_log!("ocr: save dialog cancelled");
+                ctx.request_repaint();
+                return;
+            }
+            // 没有可用的系统文件对话框（Linux 缺 zenity/kdialog/DDE）时不要变成
+            // 死按钮：落到 Quick Save 目录并说清楚。
+            SavePathChoice::Unavailable => pending.default,
+        };
+        crate::debug_log!("ocr: save dialog picked {}", path.display());
+        match crate::fsutil::write_atomic(&path, pending.text.as_bytes()) {
             Ok(()) => self.set_notice(format!("已保存 {}", path.display())),
             Err(err) => self.error = Some(format!("保存失败：{err:#}")),
         }
+        ctx.request_repaint();
     }
 
     fn action_bar(&mut self, ui: &mut egui::Ui) {
@@ -292,7 +338,10 @@ impl ViewApp {
             // 「复制」按钮已移除：识别成功默认自动复制（ocr_auto_copy），
             // 需要重新复制编辑后的内容时直接选中文本 Ctrl+C，不再占一个按钮。
             if ui
-                .add_enabled(can_use_text, egui::Button::new("另存为"))
+                .add_enabled(
+                    can_use_text && self.pending_save.is_none(),
+                    egui::Button::new("另存为"),
+                )
                 .clicked()
             {
                 self.save_text();
@@ -317,6 +366,7 @@ impl ViewApp {
 impl eframe::App for ViewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_messages();
+        self.poll_save(ctx);
 
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

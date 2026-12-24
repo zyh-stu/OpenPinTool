@@ -1181,3 +1181,40 @@
   与事件循环可被唤醒，并在隐藏时用 `SetForegroundWindow` 归还打开面板前的前台窗口。
   验证要连续执行至少 4 次显示/隐藏，并确认日志出现成对的 `clipboard-panel: show` /
   `clipboard-panel: hide`，不能只验证第一次打开或单次进程启动。
+
+### 11.62 GNOME Wayland 另存为：同步等待外部对话框会让覆盖层卡在失全屏动画并「未响应」
+
+- **现象**（2026-12-24，Ubuntu GNOME Wayland）：截图后点工具栏「保存」，全屏覆盖层一直
+  显示缩放动画，过一会 GNOME 把 pin-tool 标成「未响应」，而 zenity 的 GTK 文件对话框
+  已经正常弹出。
+- **根因**：`shrink_overlay` 在 Wayland 先 `Fullscreen(false)` 再 `InnerSize(1×1)`，会触发
+  GNOME 的失全屏缩放动画；随后 `pump_save_dialog` 在 UI 线程同步调用
+  `choose_save_path()`（`Command::output()` 等 zenity 退出），winit 事件循环被阻塞，
+  无法继续处理 configure/重绘，动画停不下来，超过看门狗时间就被标记未响应。
+- **规则**：外部保存对话框不能在组件 UI 线程同步等待：Linux 在后台线程运行对话框，
+  `update()` 只 `try_recv` 并用 `request_repaint_after` 唤醒。Wayland 覆盖层在弹对话框前
+  直接 `Visible(false)`，不要走 `Fullscreen(false)+InnerSize(1)`；隐藏窗口仍能收到 eframe
+  定时重绘（2026-12-24 Ubuntu 实测 1.5s 内 46 帧）。Windows 才需要保留 1×1 可见保活窗；
+  X11 沿用离屏 1×1。验收时观察覆盖层应立即消失、不出现缩放动画，对话框打开期间
+  GNOME 不出现「未响应」。
+
+### 11.63 UOS 20 的文件对话框在 DDE D-Bus 服务里，createDialog 的 key 必须是合法对象路径段
+
+- **观察**（2026-12-24，UOS 20 Pro X11/DDE）：系统没有 zenity/kdialog/portal，但自带
+  `com.deepin.filemanager.filedialog`（`dde-desktop --file-dialog-only`，已在会话总线常驻）
+  和 `com.deepin.filemanager.filedialog_x11`（`dde-select-dialog-x11`），接口 XML 在
+  `/usr/share/dbus-1/interfaces/com.deepin.filemanager.filedialog{manager,}.xml`。
+  manager 的 `createDialog(key)` 返回 `/com/deepin/filemanager/filedialog/<key>`，可设置
+  `directory`/`acceptMode=1`/`nameFilters`、`selectFile`、`setWindowTitle`，`show()` 后等
+  `finished(int)` 信号，再从 `selectedFiles()` 取路径，最后 `destroyDialog(path)`。
+- **踩坑**：先用带连字符的 key（`pin-tool-probe`）调 `createDialog`，gdbus 等满 25 秒超时；
+  换成 32 位十六进制 key 立即返回。**推断** key 会被直接拼成对象路径，不是合法路径段时
+  服务端构造失败却不应答。
+- **规则**：DDE key 只用 `[0-9a-f]` 的定长十六进制；调用后无论成功失败都要
+  `destroyDialog`，避免在 dde-desktop 里残留对话框对象。对话框有客户端心跳
+  （`heartbeatInterval` 默认 30000ms），等待 `finished` 期间要按间隔/3 调 `makeHeartbeat`
+  续命，否则用户停留较久会被服务端当调用方崩溃关掉。DDE 是 UOS 原生对话框路径；
+  Ubuntu 仍优先 zenity → kdialog（DDE 服务不存在时快速落到 Unavailable）。
+- **已观察验证**（2026-12-24）：用转发到 UOS 的会话总线跑 DDE 等待逻辑，`show()` 后由另一连接
+  调 `accept()`，收到 `finished(1)`、`selectedFiles()` 返回默认路径，随后 `destroyDialog` 清空
+  `dialogs()`；真实鼠标点击/取消/保存落盘仍按 `docs/linux-verification.md` 手动验收。

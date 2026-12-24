@@ -237,12 +237,14 @@ impl ScrollState {
     }
 }
 
-/// 点击「保存」按钮后的短暂等待态：先缩窗再阻塞弹系统保存对话框。
+/// 点击「保存」按钮后的短暂等待态：先隐藏覆盖层，再异步等待系统保存对话框。
 struct PendingSaveDialog {
     /// 对话框默认路径（配置的 Quick Save 目录 + 默认时间戳文件名）。
     default_path: PathBuf,
-    /// 还需等待的帧数，让缩窗命令生效后再弹框。
+    /// 还需等待的帧数，让隐藏窗口的命令生效后再弹框。
     frames: u8,
+    /// 缩窗完成后在后台线程启动的对话框句柄（`update` 非阻塞轮询）。
+    dialog: Option<crate::save_dialog::SaveDialog>,
 }
 
 pub struct SnipApp {
@@ -930,6 +932,22 @@ impl SnipApp {
                 self.show_overlay(ctx);
                 self.set_toast(format!("无法启动滚动截图：{err:#}"));
             }
+        }
+    }
+
+    /// 弹系统保存对话框前隐藏覆盖层。
+    ///
+    /// Wayland 直接 `Visible(false)`：`Fullscreen(false)` 会触发 GNOME 的失全屏
+    /// 缩放动画，覆盖层整屏闪一下且要等动画结束；隐藏窗口仍能被
+    /// `request_repaint_after` 定时唤醒（Ubuntu GNOME Wayland 实测）。
+    /// Windows 不能隐藏（隐藏后 egui 不再稳定重绘），X11 沿用离屏 1×1 可见
+    /// 保活窗，二者都走 `shrink_overlay`。
+    fn hide_overlay_for_save_dialog(&mut self, ctx: &egui::Context) {
+        if crate::platform::is_wayland() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ctx.request_repaint();
+        } else {
+            self.shrink_overlay(ctx);
         }
     }
 
@@ -3492,8 +3510,9 @@ impl SnipApp {
             self.pending_save_dialog = Some(PendingSaveDialog {
                 default_path,
                 frames: SAVE_DIALOG_HIDE_FRAMES,
+                dialog: None,
             });
-            self.shrink_overlay(ctx);
+            self.hide_overlay_for_save_dialog(ctx);
             return;
         }
         if self.finish(action, explicit) {
@@ -3507,7 +3526,12 @@ impl SnipApp {
         ctx.request_repaint();
     }
 
-    /// 推进「保存为」流程：缩窗命令生效后同步弹系统保存对话框并收尾。
+    /// 推进「保存为」流程：隐藏命令生效后在后台线程启动系统保存对话框，
+    /// 每帧非阻塞轮询结果。
+    ///
+    /// 不能在 UI 线程同步等待 zenity/DDE：对话框可能打开几十秒，阻塞期间
+    /// winit 不处理 configure/重绘，GNOME 会把覆盖层标成「未响应」
+    /// （见 `docs/pitfalls.md` §11.62）。
     ///
     /// - 选中路径：导出当前选区并把路径带进 Outcome，关窗后由 `finish_outcome`
     ///   写文件与历史；
@@ -3519,15 +3543,26 @@ impl SnipApp {
         };
         if pending.frames > 0 {
             pending.frames -= 1;
-            // 留出时间让 winit 处理缩窗命令（OuterPosition/InnerSize）；
-            // 用定时重绘而不是忙等，避免在对话框弹出前空转 CPU。
+            // 留出时间让 winit 处理隐藏窗口命令；用定时重绘而不是忙等。
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
             return;
         }
-        let default_path = pending.default_path.clone();
+        if pending.dialog.is_none() {
+            let default_path = pending.default_path.clone();
+            crate::debug_log!("snip: open save dialog default={}", default_path.display());
+            pending.dialog = Some(crate::save_dialog::SaveDialog::start(&default_path));
+        }
+        let Some(choice) = pending
+            .dialog
+            .as_mut()
+            .and_then(crate::save_dialog::SaveDialog::poll)
+        else {
+            // 对话框仍打开：保持事件循环活跃且低开销，30ms 轮询一次结果。
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            return;
+        };
         self.pending_save_dialog = None;
-        crate::debug_log!("snip: open save dialog default={}", default_path.display());
-        match crate::save_dialog::choose_save_path(&default_path) {
+        match choice {
             crate::save_dialog::SavePathChoice::Picked(path) => {
                 let path = crate::save_dialog::ensure_png_extension(path);
                 crate::debug_log!("snip: save dialog picked {}", path.display());
@@ -3608,8 +3643,8 @@ impl eframe::App for SnipApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 保存按钮等待缩窗生效 / 正在弹系统对话框：本帧只推进该流程，
-        // 不处理输入，也不按缩成 1×1 的窗口重算覆盖层几何。
+        // 保存按钮等待隐藏生效 / 正在弹系统对话框：本帧只推进该流程，
+        // 不处理输入，也不按隐藏/缩成 1×1 的窗口重算覆盖层几何。
         if self.pending_save_dialog.is_some() {
             self.pump_save_dialog(ctx);
             return;

@@ -12,7 +12,7 @@
 - **截图保存按钮**：圈选/长图预览工具栏的保存按钮改为关闭覆盖层后弹出系统保存对话框（默认路径与文件名同 Quick Save；Linux 支持 zenity/kdialog 与 UOS 20 DDE 系统对话框，未写扩展名自动补 `.png`）。`Ctrl+S` 仍直接保存到配置路径；取消对话框会放弃本次截图；无可用对话框时直接按 `Ctrl+S` 的 Quick Save 默认逻辑保存（优先 CLI `--save`，否则配置目录）。
 - **OCR 结果窗**：移除「复制」按钮；识别成功仍默认自动复制，编辑后可在文本框选中文本按 `Ctrl+C` 复制。
 
-> 验证范围：Ubuntu 宿主自动检查 671 passed（clippy 5 条历史警告）并部署 1.1.3，确认版本、进程、F1/F3/Alt+V 热键与启动日志；UOS 20 容器 `--no-default-features` 667 passed、GLIBC ≤ 2.28 且无 libpipewire，已打包安装并确认版本/进程/热键/启动日志，DDE D-Bus 对话框协议经转发会话总线 create/accept/selectedFiles/destroy 实测通过；Windows 11 `cargo test --locked` 660 passed 并打包部署 Win11/Win10，确认版本/热键/启动日志，eframe 退出后保存对话框探针进入模态等待。Ubuntu/UOS 保存按钮与 OCR 真实点击交互、Windows 保存对话框手动复验待用户确认；GitHub Actions 结果见提交后运行。
+> 验证范围：Ubuntu 宿主自动检查 671 passed（clippy 5 条历史警告）并部署 1.1.3，确认版本、进程、F1/F3/Alt+V 热键与启动日志；UOS 20 容器 `--no-default-features` 667 passed、GLIBC ≤ 2.28 且无 libpipewire，已打包安装并确认版本/进程/热键/启动日志，DDE D-Bus 对话框协议经转发会话总线 create/accept/selectedFiles/destroy 实测通过；Windows 11 `cargo test --locked` 660 passed 并打包部署 Win11/Win10，确认版本/热键/启动日志，eframe 退出后保存对话框探针进入模态等待。Ubuntu/UOS 保存按钮与 OCR 真实点击交互、Windows 保存对话框手动复验待用户确认；GitHub Actions build-ubuntu/build-uos20/build-windows 在代码提交 `2965933` 全绿。
 
 ## [1.1.2] - 2026-12-23
 

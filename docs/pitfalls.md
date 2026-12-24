@@ -194,6 +194,11 @@
 - 渲染后端：`renderer: ... 使用 Glow/Wgpu`、`renderer: 保留已落地的 wgpu 缓存`、
   `daemon: snip active pid <pid>（spawn=<pid>）` 可直接判断是否发生回退/重拉，
   以及 F1/F3 是否投递到了实际覆盖层进程。
+- 保存对话框：`snip: open save dialog default=` → `save dialog: picked <path>` /
+  `save dialog: cancelled` / `save dialog: unavailable`；`snip: save dialog unavailable,
+  fallback to Quick Save` 表示按 Ctrl+S 默认逻辑落盘。Windows 若出现
+  `save dialog: failed: CommDlgExtendedError=2`，说明 winit 退出残留消息未排空（§11.64）；
+  UOS 看 `save dialog: DDE ... createDialog` / `对话框失败` 定位 DDE 服务或对象是否可用。
 - 「任务栏有图标但看不到窗口」先查 `scroll: show overlay ... geometry=` 是否在屏幕外。
 - **长图历史回放用日志判定**：`history: replay tall <n>/<total> (<W>x<H>)` = 进入长图视口；
   `history: replay base ...` = 普通底图；`history: back to live capture tall=true/false` =

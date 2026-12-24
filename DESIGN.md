@@ -115,7 +115,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | `logging.rs` / `notify.rs` | `--debug` 日志落盘与本地时间；Windows Toast / `notify-send` |
 | `snip_control.rs` | Windows 截图进程控制通道：按 pid 命名的本地自动复位事件（raise / pin） |
 | `open_path.rs` | 跨平台打开文件/目录（xdg-open / open / cmd start） |
-| `save_dialog.rs` | 系统「另存为」对话框（Windows `GetSaveFileNameW`；Linux `zenity → kdialog → DDE` 原生文件对话框），区分选中/取消/不可用；贴图、OCR 结果窗在后台线程运行、界面非阻塞轮询；截图保存按钮先关覆盖层，再在无窗口收尾阶段同步等待对话框 |
+| `save_dialog.rs` | 系统「另存为」对话框（Windows `GetSaveFileNameW`；Linux `zenity → kdialog → DDE` 原生文件对话框），区分选中/取消/不可用；Linux 下贴图、OCR 结果窗在后台线程运行、界面非阻塞轮询（Windows 走 UI 线程原生模态框）；截图保存按钮先关覆盖层，再在无窗口收尾阶段同步等待对话框 |
 | `config.rs` / `fsutil.rs` / `clipboard.rs` / `font.rs` | 配置（含带告警加载）、原子写、剪贴板（Linux 写入交给长命持有子进程，避免短命进程退出即丢失）、系统中文字体探测 |
 
 ### 3.3 关键数据流
@@ -715,7 +715,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   不记录图片、提示词或密钥；错误文本仍会限制行数后再复制或显示，避免异常长响应拖垮界面。
 - **结果窗**：普通窗口、可编辑多行文本；另存为/重新识别/关闭（原「复制」按钮已移除：
   识别成功默认自动复制，编辑后可选中文本按 `Ctrl+C` 复制）；默认自动复制
-  （`ocr_auto_copy`）；「另存为」沿用贴图策略（Linux zenity/kdialog/UOS DDE，缺失则落 Quick Save；对话框在后台线程运行，结果窗保持响应）。
+  （`ocr_auto_copy`）；「另存为」沿用贴图策略（Linux zenity/kdialog/UOS DDE，缺失则落 Quick Save；Linux 对话框在后台线程运行，结果窗保持响应；Windows 保持 UI 线程原生模态框）。
   重新识别会作废旧一代请求：旧线程即使稍后跑完，它的阶段文案与结果也不能写回
   当前窗口；关闭窗口时结果随消息通道丢弃（阻塞中的 HTTP 请求本身无法真正中止）。
 - **配置**：`ocr_api_key`、`ocr_base_url`、`ocr_model`、`ocr_auto_copy`（默认智谱）。
@@ -798,7 +798,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 | 原生 Wayland 无法客户端定位窗口 | 贴图默认 XWayland；截图覆盖层使用全屏 surface，按实际尺寸推导坐标 |
 | GNOME 禁止无父窗口的静默截图 | 自建 1×1 `xdg_toplevel` 并导出 xdg-foreign 句柄 |
 | 常驻守护进程的热键/托盘 | Linux 与 Windows 已实现；macOS 仍可用 CLI。Windows 用 `tray-icon` + `RegisterHotKey`，命令通道为本地命名事件（每动作一个 auto-reset event，固定等待线程接收）；宿主线程用 `MsgWaitForMultipleObjectsEx` 等消息，空闲只保留 1 s 配置轮询 |
-| UOS 20 没有 zenity/kdialog/xdg-desktop-portal | 使用 DDE 自带的 D-Bus 文件对话框 `com.deepin.filemanager.filedialog`（不可用时退回 X11 专用 `filedialog_x11`），消息与心跳见 `docs/pitfalls.md` §11.63；Ubuntu GNOME 保持 zenity → kdialog 优先；截图保存按钮先关覆盖层再在无窗口收尾阶段弹框，贴图/OCR 在后台线程弹框 |
+| UOS 20 没有 zenity/kdialog/xdg-desktop-portal | 使用 DDE 自带的 D-Bus 文件对话框 `com.deepin.filemanager.filedialog`（不可用时退回 X11 专用 `filedialog_x11`），消息与心跳见 `docs/pitfalls.md` §11.63；Ubuntu GNOME 保持 zenity → kdialog 优先；截图保存按钮先关覆盖层再在无窗口收尾阶段弹框，Linux 下贴图/OCR 在后台线程弹框（Windows 为 UI 线程原生模态框） |
 | 全局热键可改绑，但 Wayland 最终键位由 portal/合成器决定 | 应用侧只提交 preferred trigger；界面显示 `hotkeys.json` 的 `actual`，不一致时引导去系统快捷键设置，不修改系统设置；「打开系统快捷键设置」按桌面分派：GNOME → `gnome-control-center keyboard`，KDE → `systemsettings kcm_keys`，其它桌面只显示提示 |
 | 荧光笔透明度 | 固定 31%，暂未提供独立的透明度设置 |
 | Windows 隐藏窗口后 egui 不再稳定重绘 | 滚动会话把覆盖层缩成 1×1 可见窗口（移到屏幕外）维持事件循环 |

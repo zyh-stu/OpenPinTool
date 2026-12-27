@@ -787,15 +787,15 @@ impl PreferencesApp {
             "后台记录复制的纯文本与位图图片（不保存 HTML/文件列表）；重复内容会提前到最前。",
         );
         ui.add_space(4.0);
-        form_row(ui, "启用记录", |ui| {
+        form_row(ui, "启用功能", |ui| {
             ui.checkbox(
                 &mut self.draft.values.clipboard_history_enabled,
-                "记录复制到系统剪贴板的文本和图片",
+                "启用剪贴板历史（默认关闭）",
             );
         });
         form_hint(
             ui,
-            "关闭后停止记录新内容，已有历史保留；守护进程运行时监听系统剪贴板变化（Linux X11/XWayland / Windows）。",
+            "默认关闭：不监听系统剪贴板、不记录新内容；打开并保存后立即开始监听，设置会保留到下次启动。关闭后已有历史仍保留。",
         );
         ui.add_space(4.0);
         let mut open_dir = false;
@@ -829,7 +829,17 @@ impl PreferencesApp {
         show_field_errors(ui, errors, Field::ClipboardMaxItems);
         ui.add_space(4.0);
         form_row(ui, "捕获状态", |ui| {
-            if !self.daemon_running {
+            let enabled = self.draft.values.clipboard_history_enabled;
+            let saved_enabled = self.draft.saved_clipboard_history_enabled();
+            if !enabled {
+                ui.label(if saved_enabled {
+                    "已启用；保存后停止监听"
+                } else {
+                    "已关闭（打开上方开关并保存后开始监听）"
+                });
+            } else if !saved_enabled {
+                ui.label("已关闭（保存后开始监听）");
+            } else if !self.daemon_running {
                 ui.label("守护进程未运行；启动后才会记录");
             } else {
                 match &self.clipboard_capture_status {

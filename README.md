@@ -51,7 +51,7 @@
 | 剪贴板贴图 | 剪贴板是图片则直接贴，是文字则渲染成图片再贴（`paste --plain "文本"` 可显式指定） |
 | 滚动截图 | 扩展，仅 Windows：选区内手动滚动拼接长图，可继续标注与贴图 |
 | OCR | 扩展：截图 / 贴图调用 OpenAI 兼容视觉接口，默认智谱 `glm-4.6v-flash`，结果可编辑、另存、重新识别（识别成功默认自动复制） |
-| 剪贴板历史 | 扩展，Linux + Windows：记录 UTF-8 纯文本与位图图片，`Alt+V` 打开面板搜索、预览、写回、删除 |
+| 剪贴板历史 | 扩展，Linux + Windows：默认关闭，首选项启用后记录 UTF-8 纯文本与位图图片，`Alt+V` 打开面板搜索、预览、写回、删除 |
 | 首选项 | 中文 GUI：输出、目录、热键录制、开机自启、贴图后端、OCR、剪贴板历史 |
 | 命令行 | `snip` / `paste` / `pin` / `capture` / `monitors` / `config` / `preferences` / `ocr` / `history` / `clipboard` / `show-images` / `hide-images` / `toggle-images` / `trigger` / `daemon` |
 
@@ -220,13 +220,14 @@ pin-tool ocr ./screenshot.png
 
 ### 剪贴板历史（Linux / Windows）
 
-守护进程记录 UTF-8 纯文本与位图图片（图片优先、SHA-256 全局去重并提前到最新）；默认最多 500 条、
-总量 200MB、单条上限 50MB。Linux 通过 XFixes 监听 X11 / XWayland `CLIPBOARD`（UOS 20、Ubuntu Wayland
-经 XWayland）；Windows 使用 `AddClipboardFormatListener`。
+默认关闭：需先在首选项 → 剪贴板历史勾选「启用剪贴板历史」并保存，守护进程才开始监听；开关会写入配置，
+下次启动保持开启；关闭后停止监听并保留已有历史。启用后记录 UTF-8 纯文本与位图图片（图片优先、SHA-256
+全局去重并提前到最新）；默认最多 500 条、总量 200MB、单条上限 50MB。Linux 通过 XFixes 监听 X11 /
+XWayland `CLIPBOARD`（UOS 20、Ubuntu Wayland 经 XWayland）；Windows 使用 `AddClipboardFormatListener`。
 
 - `Alt+V` 或托盘「剪贴板历史」打开面板：搜索、预览、`Enter` 写回剪贴板，`Delete` 删除（`Ctrl+Delete` 始终可删），`Esc` 关闭；
   文本预览最多显示前 5000 字符，Linux/X11 下超长文本写回会自动分块。
-- 首选项 → 剪贴板历史可开关记录、调整最大条数、查看监听状态与清空；历史目录可改（换目录不迁移 / 删除旧历史）。
+- 首选项 → 剪贴板历史可启用/关闭功能、调整最大条数、查看监听状态与清空；历史目录可改（换目录不迁移 / 删除旧历史）。
 - 默认目录：Linux `~/.local/share/pin-tool/clipboard-history/`，Windows `%LOCALAPPDATA%\pin-tool\clipboard-history\`。
 - 命令行：`pin-tool clipboard list | decode <id> | delete <id...> | clear`。
 

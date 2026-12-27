@@ -352,9 +352,9 @@ pub(super) fn spawn_config_watcher(tx: Sender<Command>, config: &Config) {
             std::thread::sleep(CONFIG_POLL_INTERVAL);
             let changed = watch.poll();
             if changed && crate::config::debug_enabled() {
-                eprintln!("hotkey: 配置文件里的热键/后端发生变化，通知主循环重绑");
+                eprintln!("hotkey: 配置文件里的热键/后端/剪贴板开关发生变化，通知主循环应用");
             }
-            if changed && tx.send(Command::ReloadHotkeys).is_err() {
+            if changed && tx.send(Command::ReloadConfig).is_err() {
                 // 通道断开说明守护进程正在退出，轮询线程没有继续存在的理由。
                 break;
             }

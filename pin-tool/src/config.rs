@@ -44,8 +44,9 @@ pub struct Config {
     /// 这是第三个全局动作：只负责打开/切换历史面板，不改变截图/贴图语义。
     #[serde(default = "default_clipboard_hotkey")]
     pub clipboard_hotkey: String,
-    /// 是否在守护进程运行期间记录剪贴板历史。关闭后监听仍在但不再写入新记录，
-    /// 已有条目保留（用户要删除请用首选项/CLI 的清空动作）。
+    /// 是否启用剪贴板历史（默认关闭）。关闭时守护进程不启动系统剪贴板监听，
+    /// 也不写入新记录；已有条目保留（查看/清空走面板、首选项或 CLI）。
+    /// 首选项打开开关并保存后立即生效，配置会保留到下次启动。
     #[serde(default = "default_clipboard_history_enabled")]
     pub clipboard_history_enabled: bool,
     /// 剪贴板历史最多保留的条数（默认 500）；总容量上限固定 200MB。
@@ -137,7 +138,7 @@ fn default_clipboard_hotkey() -> String {
 }
 
 fn default_clipboard_history_enabled() -> bool {
-    true
+    false
 }
 
 fn default_clipboard_max_items() -> usize {
@@ -923,6 +924,7 @@ mod tests {
         assert_eq!(config.paste_hotkey, "F3");
         assert_eq!(config.quick_save_path_hotkey, "Ctrl+B");
         assert!(!config.autostart);
+        assert!(!config.clipboard_history_enabled);
     }
 
     #[test]
@@ -943,6 +945,7 @@ mod tests {
         // 其余既有字段同样由 serde 默认值补齐。
         assert_eq!(config.pin_backend, "auto");
         assert_eq!(config.max_closed_images, 1);
+        assert!(!config.clipboard_history_enabled);
         assert_eq!(
             config.clipboard_history_dir,
             default_clipboard_history_dir()
@@ -1023,6 +1026,7 @@ mod tests {
         let config = Config {
             snip_hotkey: "Ctrl+Shift+F9".into(),
             paste_hotkey: "Alt+F3".into(),
+            clipboard_history_enabled: true,
             clipboard_history_dir: PathBuf::from("/tmp/custom-clipboard"),
             autostart: true,
             ..Default::default()
@@ -1037,6 +1041,7 @@ mod tests {
             loaded.clipboard_history_dir,
             PathBuf::from("/tmp/custom-clipboard")
         );
+        assert!(loaded.clipboard_history_enabled);
         assert!(loaded.autostart);
         // 写出的文件必须仍是合法 JSON，且能再次反序列化。
         let text = std::fs::read_to_string(&path).unwrap();

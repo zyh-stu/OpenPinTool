@@ -3,56 +3,97 @@
 //! 为什么用事件而不是轮询：GNOME/Mutter 上没有可监听的 data-control 协议，
 //! 每秒轮询 `wl-paste`/剪贴板会周期性打断输入法（实测）。XFixes 监听 X11
 //! `CLIPBOARD` 拥有者变化在 UOS/X11 原生可用，在 Ubuntu Wayland 下由 XWayland
-//! 镜像生效；空闲时线程阻塞在 X 连接上，不占 CPU。
+//! 镜像生效；空闲时用 poll 等待 X 连接可读，不读取剪贴板内容，也不占 CPU。
 //!
 //! 捕获失败只影响历史增长，绝不能让守护进程退出；状态写到运行时目录供首选项展示。
+//! 监听线程只在 `clipboard_history_enabled` 为真时由模块开关启动，停用时退出连接。
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
+use super::sleep_unless_stopped;
 use super::status::{now_secs, publish, read_status};
 use super::store::{self, format_size, AddOutcome, Captured, MAX_ITEM_BYTES};
 
-/// 守护进程启动时调用一次；线程随守护进程退出。
-pub fn spawn_watcher() {
-    let _ = std::thread::Builder::new()
-        .name("pin-tool-clipwatch".into())
-        .spawn(|| {
-            // 扩展线程里的 panic 绝不能影响守护进程或截图/贴图：兜住并记录为不可用。
-            let result = std::panic::catch_unwind(watch_loop);
-            if result.is_err() {
-                publish(
-                    "unavailable",
-                    Some("剪贴板历史监听线程异常退出".into()),
-                    None,
-                );
-            }
-        });
+/// 监听线程入口：线程里的 panic 绝不能影响守护进程或截图/贴图，兜住并记录为不可用。
+pub(super) fn run(stop: Arc<AtomicBool>) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watch_loop(&stop)));
+    if result.is_err() {
+        publish(
+            "unavailable",
+            Some("剪贴板历史监听线程异常退出".into()),
+            None,
+        );
+    }
 }
 
-fn watch_loop() {
+fn watch_loop(stop: &AtomicBool) {
     let mut backoff = Duration::from_secs(2);
     let mut last_capture: Option<u64> = read_status().and_then(|s| s.last_capture);
-    loop {
-        match watch_session(&mut last_capture) {
+    while !stop.load(Ordering::SeqCst) {
+        match watch_session(&mut last_capture, stop) {
             Ok(()) => {
                 backoff = Duration::from_secs(2);
             }
             Err(err) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let message = format!("{err:#}");
                 crate::debug_log!("clipboard-history: 监听不可用：{message}");
                 publish("unavailable", Some(message), last_capture);
-                std::thread::sleep(backoff);
+                if !sleep_unless_stopped(stop, backoff) {
+                    break;
+                }
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
         }
     }
 }
 
-fn watch_session(last_capture: &mut Option<u64>) -> anyhow::Result<()> {
+/// 等待下一个 X11 事件，同时用短超时 poll 检查停止标记；
+/// 这样关闭开关后能及时断开监听连接，不必等到下一次剪贴板变化。
+fn next_event(
+    conn: &x11rb::rust_connection::RustConnection,
+    stop: &AtomicBool,
+) -> anyhow::Result<Option<x11rb::protocol::Event>> {
+    use std::os::fd::AsRawFd;
+    use x11rb::connection::Connection;
+
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        if let Some(event) = conn.poll_for_event()? {
+            return Ok(Some(event));
+        }
+        let fd = conn.stream().as_raw_fd();
+        let mut poll_fd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // 200ms 只是取消检查粒度，不读剪贴板；事件到达时 poll 立刻返回。
+        let ready = unsafe { libc::poll(&mut poll_fd, 1, 200) };
+        if ready < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(anyhow::anyhow!("等待 X11 事件失败：{err}"));
+        }
+    }
+}
+
+fn watch_session(last_capture: &mut Option<u64>, stop: &AtomicBool) -> anyhow::Result<()> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xfixes::{self, ConnectionExt as _};
 
+    if stop.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     if std::env::var_os("DISPLAY").is_none() {
         anyhow::bail!("没有 DISPLAY（需要 X11 或 XWayland 才能监听剪贴板）");
     }
@@ -81,12 +122,15 @@ fn watch_session(last_capture: &mut Option<u64>) -> anyhow::Result<()> {
     .check()
     .map_err(|err| anyhow::anyhow!("无法监听 X11 CLIPBOARD 变化：{err}"))?;
     conn.flush()?;
+    if stop.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     publish("watching", None, *last_capture);
 
     loop {
-        let event = conn
-            .wait_for_event()
-            .map_err(|err| anyhow::anyhow!("X11 事件读取失败：{err}"))?;
+        let Some(event) = next_event(&conn, stop)? else {
+            return Ok(());
+        };
         if let x11rb::protocol::Event::XfixesSelectionNotify(selection) = event {
             if selection.selection != clipboard
                 || selection.owner == x11rb::NONE
@@ -95,11 +139,15 @@ fn watch_session(last_capture: &mut Option<u64>) -> anyhow::Result<()> {
                 continue;
             }
             // 等拥有者把内容放稳（部分应用先占 selection 再写数据）。
-            std::thread::sleep(Duration::from_millis(120));
+            if !sleep_unless_stopped(stop, Duration::from_millis(120)) {
+                return Ok(());
+            }
             match capture_once() {
                 Ok(true) => {
                     *last_capture = Some(now_secs());
-                    publish("watching", None, *last_capture);
+                    if !stop.load(Ordering::SeqCst) {
+                        publish("watching", None, *last_capture);
+                    }
                 }
                 Ok(false) => {}
                 Err(err) => {

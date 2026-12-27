@@ -20,7 +20,7 @@ use super::Command;
 
 /// 平台宿主：启动后由守护进程主循环持有，配置变化与退出都走这里。
 pub(super) trait Host {
-    /// 配置里的热键/后端变化：原地重绑，必要时重建控制器。
+    /// 配置里的热键、后端或剪贴板历史开关变化：应用新配置，必要时重建控制器。
     fn reload(&mut self, config: &Config);
     /// 干净退出：解绑热键、移除托盘/命令通道。
     fn shutdown(&mut self);
@@ -28,18 +28,20 @@ pub(super) trait Host {
 
 /// 按平台创建宿主。失败不应阻止守护进程启动，由实现内部记录并降级。
 pub(super) fn start(tx: Sender<Command>, config: &Config) -> Box<dyn Host> {
+    // 剪贴板历史默认关闭：只有启用时才在启动阶段创建监听线程；
+    // 之后配置变化由平台轮询通过 reload / 宿主循环同步开关。
+    crate::clipboard_history::sync_enabled(config.clipboard_history_enabled);
     #[cfg(target_os = "linux")]
     {
         Box::new(LinuxHost::start(tx, config))
     }
     #[cfg(windows)]
     {
-        let _ = config;
         Box::new(WindowsHost::start(tx))
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        let _ = (tx, config);
+        let _ = tx;
         Box::new(NullHost)
     }
 }
@@ -86,7 +88,6 @@ impl WindowsHost {
                 None
             }
         };
-        crate::clipboard_history::spawn_watcher();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let thread_stop = stop.clone();
         // 手写事件：停止时 `SetEvent` 能立即打断等待，不必等配置轮询超时。
@@ -164,7 +165,7 @@ impl Host for WindowsHost {
         // 宿主线程已退出；`CommandWaiter::Drop` 会先停止独立等待线程，再关闭事件句柄。
         self._ipc = None;
         crate::clipboard_history::shutdown_panel();
-        crate::clipboard_history::remove_capture_status();
+        crate::clipboard_history::shutdown_watcher();
     }
 }
 
@@ -244,6 +245,9 @@ fn windows_host_loop(
     }
 
     let mut config = crate::config::load();
+    // 以本线程实际读到的配置为基线再同步一次，避免启动配置与配置轮询之间
+    // 用户恰好保存了剪贴板开关而被当成“已见过”。
+    crate::clipboard_history::sync_enabled(config.clipboard_history_enabled);
     // 逐动作保存注册结果，而不是「两条都成功才有值」：
     // 一条被占用时另一条仍必须生效（DMN-1）。首次注册没有旧绑定可保留，
     // 配置值非法的动作按 `resolve` 的契约回退默认键。
@@ -317,6 +321,8 @@ fn windows_host_loop(
                     let decision =
                         crate::hotkey_runtime::decide_with_actual(&config, actual, &latest);
                     config = latest;
+                    // 剪贴板历史开关变化不重绑热键，但必须同步启动/停止监听。
+                    crate::clipboard_history::sync_enabled(config.clipboard_history_enabled);
                     match decision {
                         crate::hotkey_runtime::RebindDecision::Unchanged => {}
                         crate::hotkey_runtime::RebindDecision::Rebind {
@@ -1237,9 +1243,6 @@ impl LinuxHost {
         // 失败原因写进运行时状态文件供首选项展示。
         let hotkeys = super::hotkeys::Controller::start(tx.clone(), config);
         super::hotkeys::spawn_config_watcher(tx.clone(), config);
-        // UOS/X11 与 Ubuntu/XWayland 都通过 XFixes 事件监听 CLIPBOARD；
-        // 失败不阻止守护进程启动，原因写进运行时状态供首选项展示。
-        crate::clipboard_history::spawn_watcher();
 
         Self {
             tx,
@@ -1253,7 +1256,8 @@ impl LinuxHost {
 impl Host for LinuxHost {
     fn reload(&mut self, config: &Config) {
         // 重新读盘而不是复用轮询线程的值：保存与轮询之间有竞态，
-        // 以主循环读到的完整配置为准。
+        // 以主循环读到的完整配置为准。剪贴板开关独立于热键重建，先同步。
+        crate::clipboard_history::sync_enabled(config.clipboard_history_enabled);
         if self.hotkeys.needs_restart(config) {
             // hotkey_backend 变化不能靠 reload 原地切换：
             // 需要先解绑旧后端（portal 会话 / gsettings 条目）再注册新后端。
@@ -1273,7 +1277,7 @@ impl Host for LinuxHost {
         // 干净退出时删除状态文件，避免首选项展示上一次的「当前实际」。
         self.hotkeys.shutdown();
         crate::clipboard_history::shutdown_panel();
-        crate::clipboard_history::remove_capture_status();
+        crate::clipboard_history::shutdown_watcher();
     }
 }
 

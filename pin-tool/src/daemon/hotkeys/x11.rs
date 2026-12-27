@@ -228,7 +228,7 @@ impl Grabber {
                 }
                 if started.load(Ordering::SeqCst) && !shutdown_thread.load(Ordering::SeqCst) {
                     crate::debug_log!("hotkey: X11 热键线程退出，通知主循环重建");
-                    let _ = command_tx.send(Command::ReloadHotkeys);
+                    let _ = command_tx.send(Command::ReloadConfig);
                 }
             })
             .map_err(|err| format!("无法启动 X11 热键线程：{err}"))?;

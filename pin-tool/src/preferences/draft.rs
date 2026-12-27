@@ -257,6 +257,11 @@ fn path_text(path: &Path) -> String {
 }
 
 impl Draft {
+    /// 磁盘上已保存的剪贴板历史开关值：窗口用它区分「已启用」与「勾选后尚未保存」。
+    pub fn saved_clipboard_history_enabled(&self) -> bool {
+        self.baseline.clipboard_history_enabled
+    }
+
     /// 真实运行时入口：主目录取当前用户，用于保存时展开 `~/...`。
     pub fn from_config(config: &Config, entry: &EntryStatus, warnings: &[String]) -> Self {
         Self::with_home(config, entry, warnings, dirs::home_dir())
@@ -1635,7 +1640,7 @@ mod tests {
         assert_eq!(restored.snip_hotkey, "F1");
         assert_eq!(restored.paste_hotkey, "F3");
         assert_eq!(restored.clipboard_hotkey, "Alt+V");
-        assert!(restored.clipboard_history_enabled);
+        assert!(!restored.clipboard_history_enabled);
         assert_eq!(restored.clipboard_max_items, 500);
         assert_eq!(restored.quick_save_path_hotkey, "Ctrl+B");
         // 内部令牌不在界面上，恢复默认不能把它清掉。

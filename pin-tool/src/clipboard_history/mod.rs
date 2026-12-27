@@ -6,6 +6,9 @@
 
 use anyhow::{anyhow, Result};
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 mod hash;
 pub mod store;
@@ -24,17 +27,107 @@ pub use status::read_status as read_capture_status;
 pub use status::CaptureStatus;
 pub use panel::{run_panel, shutdown_panel, toggle_panel};
 
-/// 守护进程启动后台监听（Linux XFixes / Windows 剪贴板监听）。
-pub fn spawn_watcher() {
-    #[cfg(target_os = "linux")]
-    capture::spawn_watcher();
-    #[cfg(windows)]
-    capture_windows::spawn_watcher();
+/// 当前正在运行的监听线程句柄；`None` 表示功能关闭或线程尚未启动。
+struct Watcher {
+    stop: Arc<AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
 }
 
-/// 守护进程干净退出时清理监听状态文件（下次启动会重新上报）。
-pub fn remove_capture_status() {
-    status::remove_status();
+impl Watcher {
+    fn is_running(&self) -> bool {
+        self.join.as_ref().is_some_and(|join| !join.is_finished())
+    }
+
+    /// 请求退出并等待线程收尾：状态文件由调用方统一清理，避免线程退出时
+    /// 又把“已关闭”的状态覆盖回“监听中”。
+    fn stop_and_join(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
+
+fn watcher_slot() -> std::sync::MutexGuard<'static, Option<Watcher>> {
+    // 互斥锁只保护句柄，持有者 panic 也不应让后续开关永久失效。
+    WATCHER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn spawn_watcher_thread(stop: Arc<AtomicBool>) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("pin-tool-clipwatch".into())
+        .spawn(move || {
+            #[cfg(target_os = "linux")]
+            capture::run(stop);
+            #[cfg(windows)]
+            capture_windows::run(stop);
+            #[cfg(not(any(target_os = "linux", windows)))]
+            {
+                let _ = stop;
+            }
+        })
+        .map_err(|err| crate::debug_log!("clipboard-history: 无法启动监听线程：{err:#}"))
+        .ok()
+}
+
+/// 按配置开关同步剪贴板历史监听：开启时启动监听线程，关闭时停止线程并清理状态文件。
+///
+/// 幂等；守护进程启动与配置轮询发现 `clipboard_history_enabled` 变化时都走这里。
+/// 关闭只停止监听和新增记录，已有历史保留，面板/CLI 仍可查看或清空。
+pub fn sync_enabled(enabled: bool) {
+    let mut guard = watcher_slot();
+    if !enabled {
+        if let Some(old) = guard.take() {
+            old.stop_and_join();
+        }
+        status::remove_status();
+        return;
+    }
+    if guard.as_ref().is_some_and(Watcher::is_running) {
+        return;
+    }
+    if let Some(old) = guard.take() {
+        old.stop_and_join();
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    match spawn_watcher_thread(stop.clone()) {
+        Some(join) => {
+            *guard = Some(Watcher {
+                stop,
+                join: Some(join),
+            });
+        }
+        None => status::publish(
+            "unavailable",
+            Some("无法启动剪贴板历史监听线程".into()),
+            None,
+        ),
+    }
+}
+
+/// 守护进程干净退出：停止监听并删除状态文件；下次启动按保存的配置重新决定。
+pub fn shutdown_watcher() {
+    sync_enabled(false);
+}
+
+/// 分段等待，收到关闭请求时尽快返回，避免停用或退出被退避/重试拖住。
+/// 返回 `false` 表示等待期间收到停止请求。
+fn sleep_unless_stopped(stop: &AtomicBool, duration: Duration) -> bool {
+    let deadline = Instant::now() + duration;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(100)));
+    }
 }
 
 pub fn cli_list() -> Result<()> {

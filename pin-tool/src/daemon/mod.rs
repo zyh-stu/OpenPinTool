@@ -44,11 +44,11 @@ const APP_ID: &str = "pin.tool.PinTool";
 pub(super) enum Command {
     Snip,
     Paste,
-    /// `config.json` 里的热键字段变了：重新加载配置并重绑。
+    /// `config.json` 里的热键、后端或剪贴板历史开关变了：重新加载配置并应用。
     ///
     /// 为什么走命令通道而不是在轮询线程里直接改热键：注册器归主循环所有，
     /// 托盘事件与重绑必须串行，否则 Wayland 会话会被并发关闭/创建。
-    ReloadHotkeys,
+    ReloadConfig,
     /// 打开首选项窗口：像截图/贴图一样 spawn 独立子进程，
     /// 这样多个首选项窗口互不影响，也不占用守护进程主循环。
     Preferences,
@@ -269,13 +269,13 @@ fn route(
             }
             PasteAction::Launch => launch("paste", busy, gate.exit_clock(), tx),
         },
-        Command::ReloadHotkeys => {
+        Command::ReloadConfig => {
             // 重新读盘而不是复用轮询线程的值：保存与轮询之间有竞态，
             // 以主循环读到的完整配置为准。必须用只读入口：`config::load()` 在
             // 文件被删除/损坏时会回退默认值并补写文件，等于把热键改回 F1/F3。
             match crate::hotkey_runtime::read_config(config_path) {
                 Some(config) => host.reload(&config),
-                None => crate::debug_log!("daemon: 配置不可读，保留当前热键绑定"),
+                None => crate::debug_log!("daemon: 配置不可读，保留当前热键绑定与剪贴板监听状态"),
             }
         }
         Command::ClipboardHistory => {
@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn reload_command_hits_the_host_once_and_quit_shuts_down() {
         let (tx, rx) = mpsc::channel();
-        tx.send(Command::ReloadHotkeys).unwrap();
+        tx.send(Command::ReloadConfig).unwrap();
         tx.send(Command::Quit).unwrap();
 
         let reloads = Rc::new(Cell::new(0));
@@ -648,7 +648,7 @@ mod tests {
 
         run_loop(&mut fake, rx, &busy, &workers, tx, &config_path);
 
-        assert_eq!(reloads.get(), 1, "一次 ReloadHotkeys 只能触发一次重绑");
+        assert_eq!(reloads.get(), 1, "一次 ReloadConfig 只能触发一次重绑");
         assert_eq!(shutdowns.get(), 1, "Quit 退出时必须调用宿主 shutdown");
     }
 

@@ -505,7 +505,8 @@ fn fingerprint(path: &Path) -> Option<Fingerprint> {
 ///
 /// 为什么不直接比较文件内容：`config.json` 每秒读一次也不算贵，但守护进程
 /// 每轮都解析 JSON 会把「配置损坏」告警刷进日志；先用元数据挡住绝大多数轮询，
-/// 只有文件真的被动过才解析，并且只看两个热键字段。
+/// 只有文件真的被动过才解析，并且只看宿主需要热更新的字段（热键、后端与
+/// 剪贴板历史开关）。
 pub struct WatchState {
     path: PathBuf,
     fingerprint: Option<Fingerprint>,
@@ -513,6 +514,7 @@ pub struct WatchState {
     paste_hotkey: String,
     clipboard_hotkey: String,
     hotkey_backend: String,
+    clipboard_history_enabled: bool,
 }
 
 impl WatchState {
@@ -529,13 +531,15 @@ impl WatchState {
             paste_hotkey: config.paste_hotkey.clone(),
             clipboard_hotkey: config.clipboard_hotkey.clone(),
             hotkey_backend: config.hotkey_backend.clone(),
+            clipboard_history_enabled: config.clipboard_history_enabled,
         }
     }
 
-    /// 轮询一次；返回 `true` 表示热键字段或后端真的变了，需要通知主循环重绑。
+    /// 轮询一次；返回 `true` 表示热键、后端或剪贴板历史开关真的变了，
+    /// 需要通知守护进程主循环应用新配置。
     ///
     /// 目录等其他字段变化、配置损坏、文件消失都返回 `false`：
-    /// 守护进程保留当前绑定，等待用户修好配置。
+    /// 守护进程保留当前绑定与监听状态，等待用户修好配置。
     pub fn poll(&mut self) -> bool {
         let current = fingerprint(&self.path);
         if current == self.fingerprint {
@@ -551,6 +555,7 @@ impl WatchState {
             && config.paste_hotkey == self.paste_hotkey
             && config.clipboard_hotkey == self.clipboard_hotkey
             && config.hotkey_backend == self.hotkey_backend
+            && config.clipboard_history_enabled == self.clipboard_history_enabled
         {
             return false;
         }
@@ -558,6 +563,7 @@ impl WatchState {
         self.paste_hotkey = config.paste_hotkey;
         self.clipboard_hotkey = config.clipboard_hotkey;
         self.hotkey_backend = config.hotkey_backend;
+        self.clipboard_history_enabled = config.clipboard_history_enabled;
         true
     }
 }
@@ -1128,6 +1134,25 @@ mod tests {
         write_config_at(&path, &changed, 1_001);
         assert!(watch.poll(), "热键变化必须触发重绑");
         assert!(!watch.poll(), "同一次变化只能触发一次");
+    }
+
+    #[test]
+    fn watcher_detects_clipboard_history_toggle_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let base = Config::default();
+        write_config_at(&path, &base, 1_000);
+
+        let mut watch = WatchState::new(&base, path.clone());
+        assert!(!watch.poll());
+
+        let changed = Config {
+            clipboard_history_enabled: true,
+            ..base.clone()
+        };
+        write_config_at(&path, &changed, 1_001);
+        assert!(watch.poll(), "剪贴板历史开关变化必须通知守护进程");
+        assert!(!watch.poll(), "同一次开关变化只能触发一次");
     }
 
     #[test]

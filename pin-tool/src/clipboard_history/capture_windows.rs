@@ -6,8 +6,11 @@
 
 use anyhow::{bail, Result};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
+use super::sleep_unless_stopped;
 use super::status::{now_secs, publish, read_status};
 use super::store::{self, format_size, AddOutcome, Captured, MAX_ITEM_BYTES};
 
@@ -17,46 +20,48 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 守护进程启动时调用一次；线程随守护进程退出。
-pub fn spawn_watcher() {
-    let _ = std::thread::Builder::new()
-        .name("pin-tool-clipwatch".into())
-        .spawn(|| {
-            let result = std::panic::catch_unwind(watch_loop);
-            if result.is_err() {
-                publish(
-                    "unavailable",
-                    Some("剪贴板历史监听线程异常退出".into()),
-                    None,
-                );
-            }
-        });
+/// 监听线程入口：线程异常只写状态文件，不影响守护进程主流程。
+pub(super) fn run(stop: Arc<AtomicBool>) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watch_loop(&stop)));
+    if result.is_err() {
+        publish(
+            "unavailable",
+            Some("剪贴板历史监听线程异常退出".into()),
+            None,
+        );
+    }
 }
 
-fn watch_loop() {
+fn watch_loop(stop: &AtomicBool) {
     let mut last_capture: Option<u64> = read_status().and_then(|s| s.last_capture);
-    loop {
-        match watch_session(&mut last_capture) {
+    while !stop.load(Ordering::SeqCst) {
+        match watch_session(&mut last_capture, stop) {
             Ok(()) => {}
             Err(err) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let message = format!("{err:#}");
                 crate::debug_log!("clipboard-history: Windows 监听不可用：{message}");
                 publish("unavailable", Some(message), last_capture);
             }
         }
-        std::thread::sleep(Duration::from_secs(2));
+        if !sleep_unless_stopped(stop, Duration::from_secs(2)) {
+            break;
+        }
     }
 }
 
-fn watch_session(last_capture: &mut Option<u64>) -> Result<()> {
+fn watch_session(last_capture: &mut Option<u64>, stop: &AtomicBool) -> Result<()> {
     use windows_sys::Win32::Foundation::{GetLastError, HWND};
     use windows_sys::Win32::System::DataExchange::{
         AddClipboardFormatListener, RemoveClipboardFormatListener,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassExW,
-        TranslateMessage, HWND_MESSAGE, MSG, WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, MsgWaitForMultipleObjectsEx,
+        PeekMessageW, RegisterClassExW, TranslateMessage, HWND_MESSAGE, MSG, PM_REMOVE,
+        QS_ALLINPUT, WM_QUIT, WNDCLASSEXW,
     };
 
     unsafe extern "system" fn wnd_proc(
@@ -108,19 +113,27 @@ fn watch_session(last_capture: &mut Option<u64>) -> Result<()> {
 
     let mut msg = MSG::default();
     loop {
-        let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-        if ret == 0 {
+        if stop.load(Ordering::SeqCst) {
             unsafe {
                 RemoveClipboardFormatListener(hwnd);
             }
             return Ok(());
         }
-        if ret < 0 {
-            let code = unsafe { GetLastError() };
+        // 用短超时的消息等待代替阻塞 GetMessageW，才能响应关闭开关；
+        // 有剪贴板消息时立即醒来，不轮询剪贴板内容。
+        let has_message =
+            unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0;
+        if !has_message {
+            unsafe {
+                MsgWaitForMultipleObjectsEx(0, std::ptr::null(), 200, QS_ALLINPUT, 0);
+            }
+            continue;
+        }
+        if msg.message == WM_QUIT {
             unsafe {
                 RemoveClipboardFormatListener(hwnd);
             }
-            bail!("GetMessageW 失败（Win32 错误 {code}）");
+            return Ok(());
         }
         unsafe {
             TranslateMessage(&msg);
@@ -128,11 +141,18 @@ fn watch_session(last_capture: &mut Option<u64>) -> Result<()> {
         }
         if msg.message == WM_CLIPBOARDUPDATE {
             // 部分应用先占用剪贴板再写数据，稍等稳定；与 Linux 路径一致。
-            std::thread::sleep(Duration::from_millis(120));
+            if !sleep_unless_stopped(stop, Duration::from_millis(120)) {
+                unsafe {
+                    RemoveClipboardFormatListener(hwnd);
+                }
+                return Ok(());
+            }
             match capture_once() {
                 Ok(true) => {
                     *last_capture = Some(now_secs());
-                    publish("watching", None, *last_capture);
+                    if !stop.load(Ordering::SeqCst) {
+                        publish("watching", None, *last_capture);
+                    }
                 }
                 Ok(false) => {}
                 Err(err) => {

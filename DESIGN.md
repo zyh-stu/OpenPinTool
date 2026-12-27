@@ -729,24 +729,28 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 ### 4.6 剪贴板历史（扩展，Linux：UOS 20 / Ubuntu；Windows 10/11）
 
 - **范围**：Linux（UOS 20 / Ubuntu）与 Windows 10/11 提供；macOS 暂不提供。扩展代码独立于
-  `snip/`、`pin/`、`capture/` 主链路；daemon 启动时在热键控制器之后单独 spawn 监听线程，崩溃/失败
-  只写状态文件，不影响托盘、截图与贴图。
-- **配置**：`clipboard_hotkey`（默认 `Alt+V`）、`clipboard_history_enabled`（默认 `true`）、
+  `snip/`、`pin/`、`capture/` 主链路。仅当 `clipboard_history_enabled` 为真时 daemon 才在启动时
+  创建监听线程；配置轮询发现开关变化后约 1 秒内启动或停止线程，关闭时线程退出监听并清理状态文件。
+  线程崩溃/失败只写状态文件，不影响托盘、截图与贴图。
+- **配置**：`clipboard_hotkey`（默认 `Alt+V`）、`clipboard_history_enabled`（默认 `false`）、
   `clipboard_max_items`（默认 500，校验范围 1–5000）、`clipboard_history_dir`（默认按平台取
-  `Dirs::clipboard_history_dir()`；加载时展开 `~`）。首选项「剪贴板历史」区提供启用开关、
+  `Dirs::clipboard_history_dir()`；加载时展开 `~`）。首选项「剪贴板历史」区提供功能开关
+  （默认关闭；打开并保存后立即生效，配置保留到下次启动；关闭时已有历史保留，面板/CLI 仍可查看或清空）、
   历史目录（绝对路径校验、保存时创建目录）、最大条数、监听状态/错误与清空确认；首选项
   「快捷键」新增第三行并显示 `hotkeys.json` 的 `clipboard.configured/actual/error`。
 - **事件捕获（Linux）**：`clipboard_history::capture` 连接 X11，要求 XFixes 扩展，对 root 的 `CLIPBOARD`
   做 `select_selection_input`（`SET_SELECTION_OWNER | SELECTION_WINDOW_DESTROY |
   SELECTION_CLIENT_CLOSE`），等待 `XfixesSelectionNotify`（`owner != NONE`）后固定
-  延迟 120ms 再读取；空闲时阻塞在 X 连接上，不轮询。UOS X11 直接连接 Xorg；Ubuntu GNOME Wayland
-  依赖 XWayland 镜像的 `CLIPBOARD`，无 XWayland/无 XFixes 时线程按 2s→30s 退避重试并把
+  延迟 120ms 再读取；空闲时以 200ms 超时 poll 等待 X 连接可读（只做停止检查，不读剪贴板内容，
+  不轮询剪贴板）。UOS X11 直接连接 Xorg；Ubuntu GNOME Wayland
+  依赖 XWayland 镜像的 `CLIPBOARD`，无 XWayland/无 XFixes 时线程按 2s→30s 可中断退避重试并把
   原因写入 `$XDG_RUNTIME_DIR/pin-tool/clipboard-history.json`（`state` / `error` / `updated` /
   `last_capture`），首选项显示不可用原因；已有历史查看/写回仍可用，不做轮询兜底（轮询会打断输入法）。
 - **事件捕获（Windows）**：`clipboard_history::capture_windows` 在独立线程创建隐藏消息窗，
   `AddClipboardFormatListener` 接收 `WM_CLIPBOARDUPDATE`（120ms 延迟后读取，与 Linux 一致），
   使用 `arboard` 读取图片/文本；`ExcludeClipboardContentFromMonitorProcessing` 格式存在时跳过。
-  监听线程失败按 2 秒重试并写 `%LOCALAPPDATA%\pin-tool\runtime\clipboard-history.json`。
+  消息循环用 200ms 超时的 `MsgWaitForMultipleObjectsEx` 响应关闭开关；监听线程失败按 2 秒重试并写
+  `%LOCALAPPDATA%\pin-tool\runtime\clipboard-history.json`。
 - **内容与格式**：只保存 UTF-8 纯文本与静态位图 PNG（`image` 0.25 编码 RGBA）。位图优先于
   文本；空内容跳过；只有空白的文本照常记录。Linux 读取前检查 XFixes `TARGETS` 是否含
   `x-kde-passwordManagerHint`，Windows 检查 `ExcludeClipboardContentFromMonitorProcessing`，命中则跳过整条；未标记应用不保证。

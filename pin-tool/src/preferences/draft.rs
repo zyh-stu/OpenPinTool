@@ -400,6 +400,9 @@ impl Draft {
                 self.values.clipboard_hotkey.as_str(),
             ),
         ] {
+            if field == Field::ClipboardHotkey && !self.values.clipboard_history_enabled {
+                continue;
+            }
             let Ok(hotkey) = Hotkey::parse(raw) else {
                 continue;
             };

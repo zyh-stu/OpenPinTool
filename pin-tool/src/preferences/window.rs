@@ -927,12 +927,29 @@ impl PreferencesApp {
             self.hotkey_status.as_ref(),
             HotkeyAction::Paste,
         );
-        let clipboard_view = describe_hotkey(
+        let clipboard_enabled = self.draft.values.clipboard_history_enabled;
+        let clipboard_saved_enabled = self.draft.saved_clipboard_history_enabled();
+        let mut clipboard_view = describe_hotkey(
             self.daemon_running,
             wayland,
             self.hotkey_status.as_ref(),
             HotkeyAction::Clipboard,
         );
+        if !clipboard_enabled {
+            clipboard_view = HotkeyView {
+                notice: Some(if clipboard_saved_enabled {
+                    "剪贴板历史已关闭；保存后解绑此全局热键".into()
+                } else {
+                    "剪贴板历史已关闭，不绑定此全局热键；打开开关并保存后生效".into()
+                }),
+                ..Default::default()
+            };
+        } else if !clipboard_saved_enabled {
+            clipboard_view = HotkeyView {
+                notice: Some("剪贴板历史尚未保存启用，保存后绑定此全局热键".into()),
+                ..Default::default()
+            };
+        }
 
         self.hotkey_row(
             ui,

@@ -146,7 +146,7 @@ pin-tool daemon
 
 ### 全局热键
 
-共三个动作：**截图 `F1` / 贴图 `F3` / 剪贴板历史 `Alt+V`**，可在首选项里改绑。
+共三个动作：**截图 `F1` / 贴图 `F3` / 剪贴板历史 `Alt+V`**，可在首选项里改绑；剪贴板历史关闭时 `Alt+V` 不绑定、不生效。
 键位冲突或后端未采用时，实际状态写入 `$XDG_RUNTIME_DIR/pin-tool/hotkeys.json`
 （Windows 在 `%LOCALAPPDATA%\pin-tool\runtime\hotkeys.json`）。
 
@@ -220,8 +220,8 @@ pin-tool ocr ./screenshot.png
 
 ### 剪贴板历史（Linux / Windows）
 
-默认关闭：需先在首选项 → 剪贴板历史勾选「启用剪贴板历史」并保存，守护进程才开始监听；开关会写入配置，
-下次启动保持开启；关闭后停止监听并保留已有历史。启用后记录 UTF-8 纯文本与位图图片（图片优先、SHA-256
+默认关闭：需先在首选项 → 剪贴板历史勾选「启用剪贴板历史」并保存，守护进程才开始监听并绑定 `Alt+V`；
+开关会写入配置，下次启动保持开启；关闭后停止监听、解绑 `Alt+V` 并保留已有历史。启用后记录 UTF-8 纯文本与位图图片（图片优先、SHA-256
 全局去重并提前到最新）；默认最多 500 条、总量 200MB、单条上限 50MB。Linux 通过 XFixes 监听 X11 /
 XWayland `CLIPBOARD`（UOS 20、Ubuntu Wayland 经 XWayland）；Windows 使用 `AddClipboardFormatListener`。
 

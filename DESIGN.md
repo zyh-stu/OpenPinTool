@@ -12,7 +12,7 @@
 | 实现 | `pin-tool/`（Rust 2021） |
 | 产物 | 单个可执行文件 + 托盘/热键守护进程 + 独立贴图窗口进程 |
 | 交互语言 | 中文 |
-| 全局热键 | 三个动作：截图 / 贴图 / 剪贴板历史（默认 `F1` / `F3` / `Alt+V`，可在首选项改绑；Linux 与 Windows 均支持） |
+| 全局热键 | 截图 / 贴图（默认 `F1` / `F3`）及剪贴板历史（默认 `Alt+V`，仅剪贴板历史开启时注册；可在首选项改绑；Linux 与 Windows 均支持） |
 | 界面内快捷键 | 截图覆盖层内「快速保存并复制路径」默认 `Ctrl+B`（配置字段 `quick_save_path_hotkey`，首选项可改绑；不是全局热键，不新增工具栏按钮） |
 | 配置入口 | 托盘「首选项…」或 `pin-tool preferences`（中文 GUI）；`config` 打印配置路径与 JSON（凭据打码） |
 
@@ -582,7 +582,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
   保存原子写 `config.json`，目录字段展开 `~` 并 `create_dir_all`；保存/点击自启都确保
   app id 条目，`autostart` 与 desktop 文件双写、以文件状态为准（详见 4.6）。
 - **全局热键**：
-  - 配置字段 `snip_hotkey` / `paste_hotkey` / `clipboard_hotkey`，默认 `F1` / `F3` / `Alt+V`；共三个动作。
+  - 配置字段 `snip_hotkey` / `paste_hotkey` / `clipboard_hotkey`，默认 `F1` / `F3` / `Alt+V`；共三个动作，第三项仅在剪贴板历史开启时注册。
     第三动作只调用 `clipboard_history::toggle_panel` 打开/切换面板，不改变截图/贴图路径。
   - 后端由 `hotkey_backend` 选择：`auto`（默认）在 GNOME 上用系统自定义快捷键
     （`gsettings` 的 `custom-keybindings`，命令为 `pin-tool trigger snip|paste`；
@@ -615,7 +615,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
     预热失败（开机自启早期 fork/exec 偶发失败）会按 0.5s→1s→2s→… 退避重试，
     封顶 10s，直到 worker 入槽或通道里已有 worker；失败原因无条件写 stderr
     （Linux 进 journald），因为开机自启不带 `--debug`。
-  - 启动时配置非法则按动作退回默认 F1/F3/Alt+V；运行期改键非法则保留旧绑定，错误都写进 `hotkeys.json`。
+  - 启动时配置非法则按动作退回默认 F1/F3/Alt+V（关闭剪贴板历史时不处理第三项）；运行期改键非法则保留旧绑定，错误都写进 `hotkeys.json`。
   - `Key` → X11 `Code` 映射返回 `Option`：无法映射的值在注册前形成按动作定位的错误，
     不再回退到 KeyZ/Digit9/F24；注册失败时 `actual` 与文案引用**上一组实际生效**的键位。
   - 首选项在守护进程运行时显示 `hotkeys.json` 的 `updated`（「最近上报：N 分钟前」）；
@@ -735,9 +735,13 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 - **配置**：`clipboard_hotkey`（默认 `Alt+V`）、`clipboard_history_enabled`（默认 `false`）、
   `clipboard_max_items`（默认 500，校验范围 1–5000）、`clipboard_history_dir`（默认按平台取
   `Dirs::clipboard_history_dir()`；加载时展开 `~`）。首选项「剪贴板历史」区提供功能开关
-  （默认关闭；打开并保存后立即生效，配置保留到下次启动；关闭时已有历史保留，面板/CLI 仍可查看或清空）、
+  （默认关闭；打开并保存后立即生效，配置保留到下次启动；关闭时已有历史保留，CLI 仍可查看或清空）、
   历史目录（绝对路径校验、保存时创建目录）、最大条数、监听状态/错误与清空确认；首选项
   「快捷键」新增第三行并显示 `hotkeys.json` 的 `clipboard.configured/actual/error`。
+- **热键与面板开关**：`clipboard_history_enabled=false` 时第三个全局动作不注册（X11 解绑、GNOME 自定义快捷键从列表移除并重置、Wayland portal 只绑定前两个、Windows `UnregisterHotKey`），
+  `hotkeys.json.clipboard` 写 `configured` 但 `actual/error` 恒为 `null`；其配置值即使非法或与截图/贴图同键也不参与冲突校验。
+  `Alt+V`/托盘/`trigger clipboard` 等打开请求按配置拒绝，不弹面板（`Command::ClipboardHistory` 复核磁盘配置）。
+  开关切换经配置轮询触发热键重绑；从关闭切到开启时按新配置建立第三个绑定（非法值按启动规则回退默认键并报错）。
 - **事件捕获（Linux）**：`clipboard_history::capture` 连接 X11，要求 XFixes 扩展，对 root 的 `CLIPBOARD`
   做 `select_selection_input`（`SET_SELECTION_OWNER | SELECTION_WINDOW_DESTROY |
   SELECTION_CLIENT_CLOSE`），等待 `XfixesSelectionNotify`（`owner != NONE`）后固定
@@ -814,7 +818,7 @@ pin-tool __pin ── 独立进程，一个贴图一个进程 ──────
 ### 5.2 延后 / 不做项
 
 > 界面只保留中文。以下为当前延后或不做的能力，不影响已实现的行为。
-> 热键可改绑三个动作（默认 F1/F3/Alt+V，Linux 与 Windows 均支持剪贴板历史），Wayland 最终键位以 portal/合成器返回的实际绑定为准；
+> 热键可改绑三个动作（默认 F1/F3/Alt+V，剪贴板历史仅开启时绑定第三项；Linux 与 Windows 均支持），Wayland 最终键位以 portal/合成器返回的实际绑定为准；
 > 不做第四个全局热键、每动作多个热键、鼠标/滚轮/多媒体键和全局热键总开关。
 > **滚动截图**是本项目扩展；其交互、限制和验证见 4.2.1 与 spec。
 

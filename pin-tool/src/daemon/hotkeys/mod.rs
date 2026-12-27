@@ -125,10 +125,12 @@ pub(super) fn publish(
         actual: paste.actual,
         error: paste.error,
     };
+    // 剪贴板历史关闭时第三个全局动作不注册：状态里 configured 保留配置原文，
+    // 但 actual/error 必须为 null，不能把旧绑定或解析错误继续展示成「生效」。
     status.clipboard = ActionStatus {
         configured: Some(config.clipboard_hotkey.clone()),
-        actual: clipboard.actual,
-        error: clipboard.error,
+        actual: config.clipboard_history_enabled.then_some(clipboard.actual).flatten(),
+        error: config.clipboard_history_enabled.then_some(clipboard.error).flatten(),
     };
     if let Err(err) = save(&status) {
         eprintln!("pin-tool: 无法写入热键状态文件: {err:#}");

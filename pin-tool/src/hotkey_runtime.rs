@@ -157,6 +157,8 @@ pub struct Resolved {
     pub snip: Hotkey,
     pub paste: Hotkey,
     pub clipboard: Hotkey,
+    /// 剪贴板历史功能是否开启；关闭时第三个全局动作不注册，也不参与冲突校验。
+    pub clipboard_enabled: bool,
     /// 该动作的配置值非法时的说明（已回退），合法时为 `None`。
     pub snip_error: Option<String>,
     pub paste_error: Option<String>,
@@ -193,6 +195,10 @@ pub const ACTION_NAMES: [&str; 3] = ["截图", "贴图", "剪贴板历史"];
 /// 快捷键，同时把错误留在状态文件里让首选项展示。任意两个动作指向同一个键时
 /// 全部冲突动作退回各自默认键（F1 / F3 / Alt+V 互不相同）。
 pub fn resolve(config: &Config) -> Resolved {
+    // 剪贴板历史关闭时不绑定第三个全局动作：既不解析它的配置错误，
+    // 也不让它和截图/贴图热键产生冲突（关闭状态不应影响前两个动作）。
+    let clipboard_enabled = config.clipboard_history_enabled;
+    let active = if clipboard_enabled { 3 } else { 2 };
     let raws = [
         config.snip_hotkey.as_str(),
         config.paste_hotkey.as_str(),
@@ -201,23 +207,24 @@ pub fn resolve(config: &Config) -> Resolved {
     let defaults = [SNIP_DEFAULT, PASTE_DEFAULT, CLIPBOARD_DEFAULT];
     let mut keys = [default_hotkey(defaults[0]), default_hotkey(defaults[1]), default_hotkey(defaults[2])];
     let mut errors: [Option<String>; 3] = [None, None, None];
-    for i in 0..3 {
-        match Hotkey::parse(raws[i]) {
+    for (i, raw) in raws.iter().enumerate() {
+        match Hotkey::parse(raw) {
             Ok(hotkey) => keys[i] = hotkey,
-            Err(err) => {
+            Err(err) if i < active => {
                 errors[i] = Some(format!(
                     "配置的{}热键「{}」非法：{err}；已改用 {}",
                     ACTION_NAMES[i],
-                    raws[i],
+                    raw,
                     keys[i].format()
                 ));
             }
+            Err(_) => {}
         }
     }
     let mut conflict = [false; 3];
     let mut conflict_note: [Option<String>; 3] = [None, None, None];
-    for i in 0..3 {
-        for j in (i + 1)..3 {
+    for i in 0..active {
+        for j in (i + 1)..active {
             if keys[i] == keys[j] {
                 conflict[i] = true;
                 conflict[j] = true;
@@ -232,7 +239,7 @@ pub fn resolve(config: &Config) -> Resolved {
             }
         }
     }
-    for i in 0..3 {
+    for i in 0..active {
         if conflict[i] {
             keys[i] = default_hotkey(defaults[i]);
             let note = conflict_note[i].take().unwrap_or_default();
@@ -248,6 +255,7 @@ pub fn resolve(config: &Config) -> Resolved {
         snip: keys[0],
         paste: keys[1],
         clipboard: keys[2],
+        clipboard_enabled,
         snip_error: errors[0].clone(),
         paste_error: errors[1].clone(),
         clipboard_error: errors[2].clone(),
@@ -262,9 +270,13 @@ pub fn decide_with_actual(
     actual: [Option<Hotkey>; 3],
     new: &Config,
 ) -> RebindDecision {
+    let clipboard_toggled = old.clipboard_history_enabled != new.clipboard_history_enabled;
+    let clipboard_keys_changed = (old.clipboard_history_enabled || new.clipboard_history_enabled)
+        && old.clipboard_hotkey != new.clipboard_hotkey;
     let hotkeys_changed = old.snip_hotkey != new.snip_hotkey
         || old.paste_hotkey != new.paste_hotkey
-        || old.clipboard_hotkey != new.clipboard_hotkey;
+        || clipboard_keys_changed
+        || clipboard_toggled;
     let backend_changed = old.hotkey_backend != new.hotkey_backend;
 
     if !hotkeys_changed {
@@ -299,6 +311,7 @@ pub fn decide_with_actual(
         new.clipboard_hotkey.as_str(),
     ];
     let defaults = [SNIP_DEFAULT, PASTE_DEFAULT, CLIPBOARD_DEFAULT];
+    let active = if new.clipboard_history_enabled { 3 } else { 2 };
     let mut old_keys: [Hotkey; 3] = [
         default_hotkey(defaults[0]),
         default_hotkey(defaults[1]),
@@ -315,14 +328,16 @@ pub fn decide_with_actual(
         old_keys[i] = actual[i].unwrap_or(parsed_old);
         let (parsed_new, err) = parse_hotkey(new_raws[i], defaults[i]);
         new_keys[i] = parsed_new;
-        new_errors[i] = err;
+        if i < active {
+            new_errors[i] = err;
+        }
     }
 
-    // 跨动作去重：任意两个动作配成同一个键时，不重绑任何一个动作，
-    // 冲突方保留原绑定并把原因写进状态文件。
+    // 跨动作去重：只检查本次真正启用的动作；关闭剪贴板历史时第三个动作
+    // 不参与，也不能因为它与 F1/F3 同键而影响截图/贴图。
     let mut duplicated = false;
-    for i in 0..3 {
-        for j in (i + 1)..3 {
+    for i in 0..active {
+        for j in (i + 1)..active {
             if new_keys[i] == new_keys[j] {
                 duplicated = true;
             }
@@ -334,8 +349,8 @@ pub fn decide_with_actual(
             ActionDecision { target: None, error: None },
             ActionDecision { target: None, error: None },
         ];
-        for i in 0..3 {
-            if let Some(j) = (0..3).find(|&j| j != i && new_keys[i] == new_keys[j]) {
+        for i in 0..active {
+            if let Some(j) = (0..active).find(|&j| j != i && new_keys[i] == new_keys[j]) {
                 decisions[i] = same_key_decision(
                     ACTION_NAMES[i],
                     ACTION_NAMES[j],
@@ -360,24 +375,55 @@ pub fn decide_with_actual(
         };
     }
 
+    let enabling_clipboard = !old.clipboard_history_enabled && new.clipboard_history_enabled;
+    let clipboard_parse_error = if enabling_clipboard {
+        new_errors[2].take()
+    } else {
+        None
+    };
     let mut decisions = [
         action_decision(ACTION_NAMES[0], new_raws[0], new_keys[0], new_errors[0].take(), old_keys[0]),
         action_decision(ACTION_NAMES[1], new_raws[1], new_keys[1], new_errors[1].take(), old_keys[1]),
-        action_decision(ACTION_NAMES[2], new_raws[2], new_keys[2], new_errors[2].take(), old_keys[2]),
+        if active >= 3 {
+            action_decision(
+                ACTION_NAMES[2],
+                new_raws[2],
+                new_keys[2],
+                if enabling_clipboard { None } else { new_errors[2].take() },
+                old_keys[2],
+            )
+        } else {
+            ActionDecision { target: None, error: None }
+        },
     ];
+    // 从关闭切到开启：此前第三个动作从未绑定，没有旧绑定可「保留」，
+    // 按新配置重新建立绑定（非法值回退默认键，与启动时的 resolve 一致）。
+    if enabling_clipboard {
+        decisions[2] = ActionDecision {
+            target: Some(new_keys[2]),
+            error: clipboard_parse_error.map(|err| {
+                format!(
+                    "配置的{}热键「{}」非法：{err}；已改用 {}",
+                    ACTION_NAMES[2],
+                    new_raws[2],
+                    new_keys[2].format()
+                )
+            }),
+        };
+    }
     // 最终目标去重（兜底）：某个动作的新键可能正好等于另一个动作仍在生效的旧键。
     let mut changed = [false; 3];
     for i in 0..3 {
         changed[i] = decisions[i].target.is_some();
     }
     let mut finals = [old_keys[0], old_keys[1], old_keys[2]];
-    for i in 0..3 {
+    for i in 0..active {
         if let Some(target) = decisions[i].target {
             finals[i] = target;
         }
     }
-    for i in 0..3 {
-        for j in (i + 1)..3 {
+    for i in 0..active {
+        for j in (i + 1)..active {
             if finals[i] == finals[j] && (changed[i] || changed[j]) {
                 let conflict = format!(
                     "{}与{}不能使用同一个键 {}；已保持原有绑定",
@@ -1058,8 +1104,12 @@ mod tests {
 
     #[test]
     fn clipboard_defaults_to_alt_v_and_rebinds_independently() {
-        let old = Config::default();
+        let old = Config {
+            clipboard_history_enabled: true,
+            ..Default::default()
+        };
         let resolved = resolve(&old);
+        assert!(resolved.clipboard_enabled);
         assert_eq!(resolved.clipboard.format(), "Alt+V");
         assert_eq!(resolved.clipboard_error, None);
 
@@ -1078,6 +1128,7 @@ mod tests {
     #[test]
     fn clipboard_hotkey_conflicts_with_existing_actions_are_reported() {
         let config = Config {
+            clipboard_history_enabled: true,
             clipboard_hotkey: "F1".into(),
             ..Default::default()
         };
@@ -1086,6 +1137,72 @@ mod tests {
         assert_eq!(resolved.clipboard.format(), "Alt+V");
         assert!(resolved.clipboard_error.is_some());
         assert!(resolved.snip_error.is_some());
+    }
+
+    #[test]
+    fn disabled_clipboard_ignores_its_hotkey_errors_and_conflicts() {
+        let config = Config {
+            clipboard_history_enabled: false,
+            clipboard_hotkey: "F1".into(),
+            snip_hotkey: "F1".into(),
+            ..Default::default()
+        };
+        let resolved = resolve(&config);
+        assert!(!resolved.clipboard_enabled);
+        assert_eq!(resolved.snip.format(), "F1");
+        assert_eq!(resolved.snip_error, None);
+        assert_eq!(resolved.clipboard_error, None);
+
+        let invalid = Config {
+            clipboard_history_enabled: false,
+            clipboard_hotkey: "Ctrl+多媒体键".into(),
+            ..Default::default()
+        };
+        let resolved = resolve(&invalid);
+        assert_eq!(resolved.clipboard_error, None);
+        assert_eq!(resolved.snip_error, None);
+        assert_eq!(resolved.paste_error, None);
+    }
+
+    #[test]
+    fn toggling_clipboard_history_binds_and_unbinds_the_third_action() {
+        let disabled = Config::default();
+        let enabled = Config {
+            clipboard_history_enabled: true,
+            ..disabled.clone()
+        };
+        // 从关闭切到开启：此前没有实际绑定，必须按新配置建立 Alt+V。
+        let RebindDecision::Rebind { snip, paste, clipboard } = decide(&disabled, &enabled) else {
+            panic!("打开剪贴板开关必须触发重绑");
+        };
+        assert_eq!(snip.target, None);
+        assert_eq!(paste.target, None);
+        assert_eq!(clipboard.target, Some(hotkey("Alt+V")));
+        assert_eq!(clipboard.error, None);
+
+        // 从开启切到关闭：第三个动作不再有目标（后端据配置注销它）。
+        let RebindDecision::Rebind { snip, paste, clipboard } = decide(&enabled, &disabled) else {
+            panic!("关闭剪贴板开关必须触发重绑");
+        };
+        assert_eq!(snip.target, None);
+        assert_eq!(paste.target, None);
+        assert_eq!(clipboard.target, None);
+        assert_eq!(clipboard.error, None);
+
+        // 两次都关闭时改剪贴板热键不应无谓重绑；开启后仍按新键绑定。
+        let disabled_edited = Config {
+            clipboard_hotkey: "Ctrl+Alt+V".into(),
+            ..disabled.clone()
+        };
+        assert_eq!(decide(&disabled, &disabled_edited), RebindDecision::Unchanged);
+        let enabled_edited = Config {
+            clipboard_history_enabled: true,
+            ..disabled_edited
+        };
+        let RebindDecision::Rebind { clipboard, .. } = decide(&disabled, &enabled_edited) else {
+            panic!("打开开关必须绑定新的剪贴板热键");
+        };
+        assert_eq!(clipboard.target, Some(hotkey("Ctrl+Alt+V")));
     }
 
     /// 写配置并显式设置 mtime：不同文件系统的 mtime 精度不同，    /// 写配置并显式设置 mtime：不同文件系统的 mtime 精度不同，

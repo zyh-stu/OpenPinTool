@@ -278,12 +278,19 @@ fn route(
                 None => crate::debug_log!("daemon: 配置不可读，保留当前热键绑定与剪贴板监听状态"),
             }
         }
-        Command::ClipboardHistory => {
-            if let Err(err) = crate::clipboard_history::toggle_panel() {
-                crate::debug_log!("daemon: 打开剪贴板历史面板失败：{err:#}");
-                crate::notify::notify("Pin Tool", &format!("无法打开剪贴板历史面板：{err:#}"));
+        Command::ClipboardHistory => match crate::hotkey_runtime::read_config(config_path) {
+            Some(config) if config.clipboard_history_enabled => {
+                if let Err(err) = crate::clipboard_history::toggle_panel() {
+                    crate::debug_log!("daemon: 打开剪贴板历史面板失败：{err:#}");
+                    crate::notify::notify(
+                        "Pin Tool",
+                        &format!("无法打开剪贴板历史面板：{err:#}"),
+                    );
+                }
             }
-        }
+            Some(_) => crate::debug_log!("daemon: 剪贴板历史已关闭，忽略打开面板"),
+            None => crate::debug_log!("daemon: 配置不可读，忽略打开剪贴板历史面板"),
+        },
         Command::Preferences => {
             // 首选项没有单实例锁：重复触发会开两个窗口。做 300ms 去抖。
             let now = Instant::now();

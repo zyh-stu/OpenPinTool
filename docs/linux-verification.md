@@ -119,8 +119,10 @@ bash packaging/verify-linux.sh
 
 - [ ] 默认关闭：删除配置或全新用户启动 `pin-tool --debug` 常驻后复制内容不进入历史，
       `pin-tool clipboard list` 为空，首选项「剪贴板历史」显示「已关闭」且无监听状态文件；
-      勾选「启用剪贴板历史」保存后约 1 秒开始监听（状态显示「后台监听中」），重启守护进程后
-      仍保持启用；关闭并保存后监听状态消失、继续复制不新增，已有历史保留。
+      同时 `hotkeys.json.clipboard.actual=null`，按 Alt+V 与托盘「剪贴板历史」均不弹面板；
+      勾选「启用剪贴板历史」保存后约 1 秒开始监听（状态显示「后台监听中」）且 `hotkeys.json.clipboard.actual=Alt+V`，
+      重启守护进程后仍保持启用；关闭并保存后监听状态消失、`clipboard.actual=null`（GNOME 自定义快捷键列表同步移除该项）、
+      Alt+V 不再响应，继续复制不新增，已有历史保留。
 - [ ] UOS 20（X11/DDE）：启用剪贴板历史后 `pin-tool --debug` 常驻，复制一段中文文本与一张截图，
       `pin-tool clipboard list` 出现对应条目（图片预览为 `[[ binary data ... png WxH ]]`），
       重复复制同一内容只提前不新增；首选项「剪贴板历史」显示「后台监听中」。

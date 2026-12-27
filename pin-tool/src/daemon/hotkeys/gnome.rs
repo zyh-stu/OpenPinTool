@@ -293,15 +293,23 @@ impl GnomeCustom {
         };
 
         let resolved = resolve(config);
-        let mut outcomes = controller.install([
-            Some(resolved.snip),
-            Some(resolved.paste),
-            Some(resolved.clipboard),
-        ]);
+        let clipboard_enabled = resolved.clipboard_enabled;
+        let mut outcomes = controller.install_with_clipboard(
+            [
+                Some(resolved.snip),
+                Some(resolved.paste),
+                clipboard_enabled.then_some(resolved.clipboard),
+            ],
+            clipboard_enabled,
+        );
         // 配置非法时 resolve 已回退到默认键；错误要写进状态，不能因为回退成功就吞掉。
         outcomes[0] = merge_outcome(outcomes[0].clone(), resolved.snip_error.clone());
         outcomes[1] = merge_outcome(outcomes[1].clone(), resolved.paste_error.clone());
-        outcomes[2] = merge_outcome(outcomes[2].clone(), resolved.clipboard_error.clone());
+        outcomes[2] = if clipboard_enabled {
+            merge_outcome(outcomes[2].clone(), resolved.clipboard_error.clone())
+        } else {
+            Outcome::default()
+        };
         // 三条都没注册成功时不能报告“已启动”：Controller 只有看到 Err 才会回退到
         // portal/X11。只失败一条仍继续（其他动作可用，DMN-1）。
         if outcomes.iter().all(|outcome| outcome.actual.is_none()) {
@@ -349,16 +357,25 @@ impl GnomeCustom {
         let snip_error = snip.error.clone();
         let paste_error = paste.error.clone();
         let clipboard_error = clipboard.error.clone();
+        let clipboard_enabled = new.clipboard_history_enabled;
         let targets = [
             target_or_current(snip, self.current[0]),
             target_or_current(paste, self.current[1]),
-            target_or_current(clipboard, self.current[2]),
+            if clipboard_enabled {
+                target_or_current(clipboard, self.current[2])
+            } else {
+                None
+            },
         ];
-        let outcomes = self.install(targets);
+        let outcomes = self.install_with_clipboard(targets, clipboard_enabled);
         let outcomes = [
             merge_outcome(outcomes[0].clone(), snip_error),
             merge_outcome(outcomes[1].clone(), paste_error),
-            merge_outcome(outcomes[2].clone(), clipboard_error),
+            if clipboard_enabled {
+                merge_outcome(outcomes[2].clone(), clipboard_error)
+            } else {
+                Outcome::default()
+            },
         ];
         self.config = new.clone();
         Some(outcomes)
@@ -371,10 +388,21 @@ impl GnomeCustom {
         self.current = [None, None, None];
     }
 
-    /// 安装/更新三条快捷键。逐动作返回结果：一个键冲突不应该让另一个也失效。
+    #[cfg(test)]
     fn install(&mut self, targets: [Option<Hotkey>; 3]) -> [Outcome; 3] {
+        self.install_with_clipboard(targets, true)
+    }
+
+    /// 安装/更新三条快捷键；`clipboard_enabled=false` 时移除第三条并注销它。
+    /// 逐动作返回结果：一个键冲突不应该让另一个也失效。
+    fn install_with_clipboard(
+        &mut self,
+        targets: [Option<Hotkey>; 3],
+        clipboard_enabled: bool,
+    ) -> [Outcome; 3] {
         self.settings.begin_operation();
         let mut outcomes: [Outcome; 3] = [Outcome::default(), Outcome::default(), Outcome::default()];
+        let slot_enabled = |slot: usize| slot < 2 || clipboard_enabled;
 
         let old_list = match self
             .settings
@@ -394,9 +422,13 @@ impl GnomeCustom {
                     actual: self.current[1].map(Hotkey::format),
                     error: Some(message.clone()),
                 };
-                outcomes[2] = Outcome {
-                    actual: self.current[2].map(Hotkey::format),
-                    error: Some(message),
+                outcomes[2] = if clipboard_enabled {
+                    Outcome {
+                        actual: self.current[2].map(Hotkey::format),
+                        error: Some(message),
+                    }
+                } else {
+                    Outcome::default()
                 };
                 return outcomes;
             }
@@ -477,16 +509,19 @@ impl GnomeCustom {
             }
         }
 
-        // 列表里只保留：其他应用的条目 + 本次成功的 + 本次无需改动但当前仍在用的。
+        // 列表里只保留：其他应用的条目 + 本次成功的 + 本次无需改动但当前仍在用的；
+        // 剪贴板历史关闭时第三条必须从列表中移除，确保 GSD 不再绑定它。
         let mut new_list = others.clone();
         for slot in 0..3 {
-            let keep = accepted[slot].is_some()
-                || (self.current[slot].is_some()
-                    && old_list.iter().any(|path| path == ENTRY_PATHS[slot]));
+            let keep = slot_enabled(slot)
+                && (accepted[slot].is_some()
+                    || (self.current[slot].is_some()
+                        && old_list.iter().any(|path| path == ENTRY_PATHS[slot])));
             if keep {
                 new_list.push(ENTRY_PATHS[slot].to_string());
             }
         }
+        let mut disabled_removal_failed = [false; 3];
 
         if new_list != old_list {
             if let Err(err) =
@@ -505,11 +540,32 @@ impl GnomeCustom {
                         };
                         accepted[slot] = None;
                     }
+                    if !slot_enabled(slot)
+                        && old_list.iter().any(|path| path == ENTRY_PATHS[slot])
+                    {
+                        // 关闭功能时移除失败：GSD 仍保留旧绑定，状态必须如实显示。
+                        disabled_removal_failed[slot] = true;
+                        outcomes[slot] = Outcome {
+                            actual: self.current[slot].map(Hotkey::format),
+                            error: Some(message.clone()),
+                        };
+                    }
                 }
             }
         }
 
         for slot in 0..3 {
+            if !slot_enabled(slot) {
+                if !disabled_removal_failed[slot] {
+                    self.current[slot] = None;
+                    outcomes[slot] = Outcome::default();
+                    let path = ENTRY_PATHS[slot];
+                    for key in ["name", "command", "binding", "enable-in-lockscreen"] {
+                        let _ = self.settings.reset(&entry_schema(path), key);
+                    }
+                }
+                continue;
+            }
             if let Some(target) = accepted[slot] {
                 self.current[slot] = Some(target);
                 outcomes[slot] = Outcome {
@@ -927,6 +983,51 @@ mod tests {
             .get(SCHEMA, "custom-keybindings")
             .unwrap();
         assert_eq!(parse_strv(&stored).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn disabling_clipboard_removes_only_the_third_entry() {
+        let fake = fake();
+        let mut controller = controller(fake);
+        let all = [
+            Some(Hotkey::parse("F1").unwrap()),
+            Some(Hotkey::parse("F3").unwrap()),
+            Some(Hotkey::parse("Alt+V").unwrap()),
+        ];
+        controller.install(all);
+        assert_eq!(
+            parse_strv(&controller.settings.get(SCHEMA, "custom-keybindings").unwrap()).unwrap(),
+            ENTRY_PATHS.map(str::to_string).to_vec()
+        );
+
+        let outcomes = controller.install_with_clipboard(
+            [
+                Some(Hotkey::parse("F1").unwrap()),
+                Some(Hotkey::parse("F3").unwrap()),
+                None,
+            ],
+            false,
+        );
+        assert_eq!(outcomes[0].actual.as_deref(), Some("F1"));
+        assert_eq!(outcomes[1].actual.as_deref(), Some("F3"));
+        assert_eq!(outcomes[2].actual, None);
+        assert_eq!(outcomes[2].error, None);
+        assert!(controller.current[2].is_none());
+        let paths = parse_strv(
+            &controller
+                .settings
+                .get(SCHEMA, "custom-keybindings")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            paths,
+            vec![ENTRY_PATHS[0].to_string(), ENTRY_PATHS[1].to_string()]
+        );
+        assert!(controller
+            .settings
+            .get(&entry_schema(ENTRY_PATHS[2]), "binding")
+            .is_err());
     }
 
     #[test]

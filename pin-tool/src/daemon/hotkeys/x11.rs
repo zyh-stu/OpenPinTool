@@ -583,7 +583,15 @@ impl X11 {
         let desired = [
             desired_binding(Some(resolved.snip), None, &mut mapping_errors[0]),
             desired_binding(Some(resolved.paste), None, &mut mapping_errors[1]),
-            desired_binding(Some(resolved.clipboard), None, &mut mapping_errors[2]),
+            if resolved.clipboard_enabled {
+                desired_binding(
+                    Some(resolved.clipboard),
+                    None,
+                    &mut mapping_errors[2],
+                )
+            } else {
+                None
+            },
         ];
         let outcomes = controller.bind_desired(desired, mapping_errors);
         if let Some(error) = outcomes.iter().find_map(|outcome| outcome.error.as_ref()) {
@@ -616,21 +624,40 @@ impl X11 {
         else {
             return;
         };
+        let clipboard_enabled = new.clipboard_history_enabled;
 
         let mut mapping_errors: [Option<String>; 3] = [None, None, None];
         let desired = [
             desired_binding(snip.target, self.current[0], &mut mapping_errors[0]),
             desired_binding(paste.target, self.current[1], &mut mapping_errors[1]),
-            desired_binding(clipboard.target, self.current[2], &mut mapping_errors[2]),
+            if clipboard_enabled {
+                desired_binding(
+                    clipboard.target,
+                    self.current[2],
+                    &mut mapping_errors[2],
+                )
+            } else {
+                None
+            },
         ];
         let outcomes = self.bind_desired(desired, mapping_errors);
+        let clipboard_outcome = if clipboard_enabled {
+            merge_outcome(outcomes[2].clone(), clipboard.error)
+        } else {
+            // 关闭后第三个槽位已解绑；不能把之前的绑定失败原因继续挂上去。
+            self.last_errors[2] = None;
+            Outcome {
+                actual: None,
+                error: None,
+            }
+        };
 
         super::publish(
             Backend::X11,
             new,
             merge_outcome(outcomes[0].clone(), snip.error),
             merge_outcome(outcomes[1].clone(), paste.error),
-            merge_outcome(outcomes[2].clone(), clipboard.error),
+            clipboard_outcome,
         );
         self.config = new.clone();
     }

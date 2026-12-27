@@ -273,7 +273,7 @@ async fn portal_loop(
     let mut actual: [Option<Hotkey>; 3] = [
         Some(desired.snip),
         Some(desired.paste),
-        Some(desired.clipboard),
+        desired.clipboard_enabled.then_some(desired.clipboard),
     ];
     // 上一组真正建立过会话的组合键，用于新键绑定失败时恢复。
     let mut last_working: Option<Resolved> = None;
@@ -391,7 +391,7 @@ async fn portal_loop(
         actual = [
             Some(desired.snip),
             Some(desired.paste),
-            Some(desired.clipboard),
+            desired.clipboard_enabled.then_some(desired.clipboard),
         ];
         bind_failures.reset();
         let bound_at = Instant::now();
@@ -463,6 +463,7 @@ async fn portal_loop(
                     if next_desired.snip == desired.snip
                         && next_desired.paste == desired.paste
                         && next_desired.clipboard == desired.clipboard
+                        && next_desired.clipboard_enabled == desired.clipboard_enabled
                     {
                         // 绑定不变：只刷新状态里的 configured/error，
                         // 继续使用当前会话，避免无谓的重新授权。
@@ -518,13 +519,17 @@ async fn bind_bounded(
 ) -> Result<Bound, String> {
     let snip_trigger = desired.snip.portal_trigger();
     let paste_trigger = desired.paste.portal_trigger();
-    let clipboard_trigger = desired.clipboard.portal_trigger();
-    let shortcuts = [
+    let mut shortcuts = vec![
         NewShortcut::new("snip", "截图").preferred_trigger(snip_trigger.as_str()),
         NewShortcut::new("paste", "贴图").preferred_trigger(paste_trigger.as_str()),
-        NewShortcut::new("clipboard", "剪贴板历史")
-            .preferred_trigger(clipboard_trigger.as_str()),
     ];
+    if desired.clipboard_enabled {
+        let clipboard_trigger = desired.clipboard.portal_trigger();
+        shortcuts.push(
+            NewShortcut::new("clipboard", "剪贴板历史")
+                .preferred_trigger(clipboard_trigger.as_str()),
+        );
+    }
 
     let proxy = tokio::time::timeout(
         SESSION_STEP_TIMEOUT,
@@ -739,6 +744,7 @@ fn apply_reload(
     actual: [Option<Hotkey>; 3],
     next: Config,
 ) -> (Config, Resolved) {
+    let clipboard_enabled = next.clipboard_history_enabled;
     let resolved = match decide_with_actual(current, actual, &next) {
         // 仅非热键字段变化：更新配置快照，不重新建立会话。
         RebindDecision::Unchanged => desired.clone(),
@@ -746,7 +752,7 @@ fn apply_reload(
             snip,
             paste,
             clipboard,
-        } => apply_decisions(desired, &snip, &paste, &clipboard),
+        } => apply_decisions(desired, &snip, &paste, &clipboard, clipboard_enabled),
     };
     (next, resolved)
 }
@@ -756,11 +762,13 @@ fn apply_decisions(
     snip: &ActionDecision,
     paste: &ActionDecision,
     clipboard: &ActionDecision,
+    clipboard_enabled: bool,
 ) -> Resolved {
     Resolved {
         snip: snip.target.unwrap_or(current.snip),
         paste: paste.target.unwrap_or(current.paste),
         clipboard: clipboard.target.unwrap_or(current.clipboard),
+        clipboard_enabled,
         snip_error: snip.error.clone(),
         paste_error: paste.error.clone(),
         clipboard_error: clipboard.error.clone(),
@@ -841,6 +849,31 @@ mod tests {
         assert_eq!(after.snip, desired.snip);
         assert_eq!(after.paste, desired.paste);
         assert_eq!(config.quick_save_dir, PathBuf::from("/tmp/elsewhere"));
+    }
+
+    #[test]
+    fn toggling_clipboard_history_changes_the_desired_bindings() {
+        let base = Config::default();
+        let desired = resolve(&base);
+        assert!(!desired.clipboard_enabled);
+
+        let mut enabled = base.clone();
+        enabled.clipboard_history_enabled = true;
+        let (_, after_enable) = apply_reload(&base, &desired, [None, None, None], enabled.clone());
+        assert!(after_enable.clipboard_enabled);
+        assert_eq!(after_enable.clipboard.format(), "Alt+V");
+
+        let (_, after_disable) = apply_reload(
+            &enabled,
+            &after_enable,
+            [
+                Some(Hotkey::parse("F1").unwrap()),
+                Some(Hotkey::parse("F3").unwrap()),
+                Some(Hotkey::parse("Alt+V").unwrap()),
+            ],
+            base,
+        );
+        assert!(!after_disable.clipboard_enabled);
     }
 
     #[test]
